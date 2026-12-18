@@ -82,6 +82,9 @@ fn db_text(db: f32) -> String {
 impl Root {
     pub(super) fn toggle_equalizer(&mut self, cx: &mut Context<Self>) {
         self.eq_view.open = !self.eq_view.open;
+        if self.eq_view.open {
+            self.tempo_view.open = false;
+        }
         cx.notify();
     }
 
@@ -365,7 +368,17 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                                 this.close_equalizer(cx)
                             }
                         }))
-                        .child(super::popover(22., eased))
+                        .child(
+                            // The same dark gray as the player bar at the bottom of the app.
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(22.))
+                                .bg(theme::player())
+                                .border_1()
+                                .border_color(theme::stroke())
+                                .shadow_lg(),
+                        )
                         .child(header)
                         .child(
                             div()

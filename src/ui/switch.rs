@@ -30,6 +30,19 @@ pub fn render(
     root: &Root,
     cx: &mut Context<Root>,
 ) -> gpui::AnyElement {
+    render_with(id, text, choices, true, root, cx)
+}
+
+/// Like `render`, but with `highlight` off the active choice gets no box behind it and is only
+/// shown by its brighter text. For a switch that already sits inside a rounded pill.
+pub fn render_with(
+    id: &str,
+    text: f32,
+    choices: Vec<Choice>,
+    highlight: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::AnyElement {
     let fades = &root.fades;
     let id = SharedString::from(id.to_owned());
     let active = choices.iter().position(|choice| choice.active);
@@ -39,7 +52,7 @@ pub fn render(
             .get(&id)
             .and_then(|spans| spans.get(index).copied())
     });
-    let pill = span.map(|(x, w)| {
+    let pill = span.filter(|_| highlight).map(|(x, w)| {
         let x_key = format!("{id}-pill-x");
         let w_key = format!("{id}-pill-w");
         fades.glide(x_key.clone(), x, SLIDE, x);

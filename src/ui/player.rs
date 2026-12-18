@@ -296,6 +296,22 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             .child(probe)
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_equalizer(cx)))
         })
+        .child({
+            let store = root.tempo_view.button.clone();
+            let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0();
+            control(
+                "tempo",
+                "icons/tempo.svg",
+                HEART,
+                super::tempo_panel::button_icon(root),
+                &root.fades,
+            )
+            .relative()
+            .child(probe)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_tempo_panel(cx)))
+        })
         .child(
             control(
                 "lyrics",

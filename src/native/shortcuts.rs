@@ -80,6 +80,10 @@ fn icon_file(icon: AppIcon) -> Option<PathBuf> {
         AppIcon::Two => "appicon-2.ico",
         AppIcon::Three => "appicon-3.ico",
         AppIcon::Four => "appicon-4.ico",
+        AppIcon::Five => "appicon-5.ico",
+        AppIcon::Six => "appicon-6.ico",
+        AppIcon::Seven => "appicon-7.ico",
+        AppIcon::Eight => "appicon-8.ico",
     };
     let path = crate::storage::path(name).ok()?;
     let ico = encode(icon)?;

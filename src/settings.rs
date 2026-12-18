@@ -10,8 +10,10 @@ pub fn russian() -> bool {
 pub fn apply(settings: &Settings) {
     RUSSIAN.store(settings.general.language == Lang::Ru, Ordering::Relaxed);
     crate::theme::set_light(settings.theme == Theme::Light);
-    crate::theme::set_classic(settings.style == Style::Classic);
+    crate::theme::set_classic(true);
+    crate::theme::set_og(true);
     crate::eq::set(settings.equalizer.active());
+    crate::tempo::set(settings.tempo.speed, settings.tempo.pitch);
 }
 
 use serde::{Deserialize, Serialize};
@@ -30,16 +32,6 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
-}
-
-/// The overall look: the floating glass design, or the original SoundCloud web layout.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Style {
-    Classic,
-    #[default]
-    #[serde(other)]
-    Modern,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -61,6 +53,14 @@ pub enum AppIcon {
     Three,
     #[serde(rename = "4")]
     Four,
+    #[serde(rename = "5")]
+    Five,
+    #[serde(rename = "6")]
+    Six,
+    #[serde(rename = "7")]
+    Seven,
+    #[serde(rename = "8")]
+    Eight,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -72,9 +72,6 @@ pub struct General {
     pub streamer_mode: bool,
     pub check_updates_on_startup: bool,
     pub support_drm: bool,
-    pub blur: bool,
-    /// Shows the Likes page as a grid of covers instead of a list of cards.
-    pub likes_grid: bool,
 }
 
 impl Default for General {
@@ -86,8 +83,6 @@ impl Default for General {
             streamer_mode: false,
             check_updates_on_startup: true,
             support_drm: true,
-            blur: true,
-            likes_grid: false,
         }
     }
 }
@@ -101,14 +96,6 @@ pub enum Side {
     Right,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SearchPlace {
-    #[default]
-    Center,
-    Right,
-}
-
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Titlebar {
@@ -118,7 +105,6 @@ pub struct Titlebar {
     pub show_feed: bool,
     pub show_likes: bool,
     pub show_library: bool,
-    pub search: SearchPlace,
 }
 
 impl Default for Titlebar {
@@ -130,7 +116,6 @@ impl Default for Titlebar {
             show_feed: true,
             show_likes: true,
             show_library: true,
-            search: SearchPlace::default(),
         }
     }
 }
@@ -259,12 +244,28 @@ impl Equalizer {
     }
 }
 
+/// Playback speed (1 is normal) and pitch in semitones (0 is normal), set apart from each other.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TempoSettings {
+    pub speed: f32,
+    pub pitch: f32,
+}
+
+impl Default for TempoSettings {
+    fn default() -> Self {
+        Self {
+            speed: 1.,
+            pitch: 0.,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub app_icon: AppIcon,
     pub theme: Theme,
-    pub style: Style,
     pub general: General,
     pub titlebar: Titlebar,
     pub dock: Dock,
@@ -276,6 +277,7 @@ pub struct Settings {
     pub volume: Option<f32>,
     pub zoom: Option<f32>,
     pub equalizer: Equalizer,
+    pub tempo: TempoSettings,
 }
 
 const LIMIT: u64 = 256 * 1024;
@@ -289,12 +291,19 @@ fn path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Settings {
-    path()
+    let mut settings: Settings = path()
         .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.len() <= LIMIT))
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The content width, dock width and top bar alignment options were removed from the
+    // settings, so an older settings file must not keep the app in a mode that can no longer
+    // be changed: the content is always full width and the dock is always wide.
+    settings.content = Content::Full;
+    settings.dock = Dock::Wide;
+    settings.content_bar = false;
+    settings
 }
 
 static WRITING: std::sync::Mutex<u64> = std::sync::Mutex::new(0);

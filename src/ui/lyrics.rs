@@ -82,7 +82,7 @@ impl Root {
         }
         let lyrics = self.current_lyrics()?;
         let position =
-            self.status.position_ms + self.status_at.elapsed().as_millis().min(1000) as u64;
+            self.status.position_ms + played_since(self.status_at.elapsed().min(Duration::from_secs(1)));
         let line = &lyrics.lines[lyrics.active(position)?];
         (!line.is_break()).then(|| line.text.clone())
     }
@@ -223,12 +223,12 @@ impl Root {
         let running = self.status.playing && !self.status.buffering;
         let reported = self.status.position_ms
             + if running {
-                (self.status_at.elapsed().as_millis() as u64).min(1000)
+                played_since(self.status_at.elapsed().min(Duration::from_secs(1)))
             } else {
                 0
             };
         if running && let Some((base, since)) = clock.get() {
-            let predicted = base + since.elapsed().as_millis() as u64;
+            let predicted = base + played_since(since.elapsed());
             if predicted.abs_diff(reported) < DRIFT_MS {
                 return predicted;
             }
@@ -236,6 +236,11 @@ impl Root {
         clock.set(running.then(|| (reported, Instant::now())));
         reported
     }
+}
+
+/// How much of the song has played in `real` time, at the current speed.
+fn played_since(real: Duration) -> u64 {
+    (real.as_secs_f64() * 1000. * f64::from(crate::tempo::speed())) as u64
 }
 
 fn area_height(root: &Root) -> f32 {

@@ -7,7 +7,7 @@ use gpui::{
 use super::{Root, Updating, artwork, switch};
 use crate::i18n::ru;
 use crate::settings::{
-    AppIcon, Buttons, Content, Dock, Lang, OnPause, SearchPlace, Settings, Side, StatusText, Style, Theme,
+    AppIcon, Buttons, Lang, OnPause, Settings, Side, StatusText, Theme,
     Timer,
 };
 use crate::theme;
@@ -20,7 +20,16 @@ const INSET: f32 = 10.;
 const ROW: f32 = 46.;
 const PILL: f32 = 12.;
 const SLIDE: Duration = Duration::from_millis(320);
-pub const ICONS: [AppIcon; 4] = [AppIcon::One, AppIcon::Two, AppIcon::Three, AppIcon::Four];
+pub const ICONS: [AppIcon; 8] = [
+    AppIcon::One,
+    AppIcon::Two,
+    AppIcon::Three,
+    AppIcon::Four,
+    AppIcon::Five,
+    AppIcon::Six,
+    AppIcon::Seven,
+    AppIcon::Eight,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -39,6 +48,10 @@ pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
         AppIcon::Two => include_bytes!("../../assets/appicons/2.png"),
         AppIcon::Three => include_bytes!("../../assets/appicons/3.png"),
         AppIcon::Four => include_bytes!("../../assets/appicons/4.png"),
+        AppIcon::Five => include_bytes!("../../assets/appicons/5.png"),
+        AppIcon::Six => include_bytes!("../../assets/appicons/6.png"),
+        AppIcon::Seven => include_bytes!("../../assets/appicons/7.png"),
+        AppIcon::Eight => include_bytes!("../../assets/appicons/8.png"),
     }
 }
 
@@ -571,13 +584,6 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     |s, v| s.general.check_updates_on_startup = v,
                 ),
             ),
-            row(
-                "icons/grid.svg",
-                tr("Likes as a grid", "Лайки сеткой"),
-                toggle("set-likes-grid", s.general.likes_grid, root, cx, |s, v| {
-                    s.general.likes_grid = v
-                }),
-            ),
         ],
         None,
         root,
@@ -611,7 +617,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
-    let mut appearance_rows = vec![
+    let appearance_rows = vec![
         nav_row(
             "set-icon",
             (
@@ -639,61 +645,9 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             ),
         ),
         row(
-            "icons/set_app_icon.svg",
-            tr("Style", "Стиль"),
-            choice(
-                "set-style",
-                &[
-                    (Style::Modern, tr("Modern", "Современный")),
-                    (Style::Classic, tr("SoundCloud", "SoundCloud")),
-                ],
-                s.style,
-                root,
-                cx,
-                |s, v| s.style = v,
-            ),
-        ),
-        row(
-            "icons/set_blur.svg",
-            tr("Blur", "Размытие"),
-            toggle("set-blur", s.general.blur, root, cx, |s, v| {
-                s.general.blur = v
-            }),
-        ),
-        row(
             "icons/search.svg",
             tr("Zoom", "Масштаб"),
             zoom_control(root, cx),
-        ),
-        row(
-            "icons/grid.svg",
-            tr("Content width", "Ширина контента"),
-            choice(
-                "set-content",
-                &[
-                    (Content::Full, tr("Full", "Во всю ширину")),
-                    (Content::Limited, tr("Limited", "Ограничить")),
-                ],
-                s.content,
-                root,
-                cx,
-                |s, v| s.content = v,
-            ),
-        ),
-        row(
-            "icons/set_dock.svg",
-            tr("Dock width", "Ширина дока"),
-            choice(
-                "set-dock",
-                &[
-                    (Dock::Normal, tr("Normal", "Обычный")),
-                    (Dock::Wide, tr("Wide", "Широкий")),
-                ],
-                s.dock,
-                root,
-                cx,
-                |s, v| s.dock = v,
-            ),
         ),
         row(
             "icons/speaker_body.svg",
@@ -707,40 +661,11 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             ),
         ),
     ];
-    if s.content == Content::Limited {
-        appearance_rows.insert(
-            6,
-            row(
-                "icons/set_buttons.svg",
-                tr(
-                    "Align top bar to content",
-                    "Верхняя панель по ширине контента",
-                ),
-                toggle("set-content-bar", s.content_bar, root, cx, |s, v| {
-                    s.content_bar = v
-                }),
-            ),
-        );
-        appearance_rows.insert(
-            6,
-            row(
-                "icons/set_side.svg",
-                tr("Width, px", "Ширина, px"),
-                super::field::field("set-content-width", &root.width_input, None, root, cx)
-                    .w(px(96.))
-                    .h(px(32.))
-                    .into_any_element(),
-            ),
-        );
-    }
     let appearance = section(
         Some(tr("Appearance", "Оформление")),
         true,
         appearance_rows,
-        Some(tr(
-            "Without blur, panels get a solid fill and the GPU does less work. Blur also turns off while the window is in the background.",
-            "Без размытия панели получают сплошную заливку, а видеокарта меньше нагружается. Размытие также выключается, пока окно в фоне.",
-        )),
+        None,
         root,
         cx,
     );
@@ -802,21 +727,6 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 toggle("set-library", s.titlebar.show_library, root, cx, |s, v| {
                     s.titlebar.show_library = v
                 }),
-            ),
-            row(
-                "icons/search.svg",
-                tr("Search position", "Расположение поиска"),
-                choice(
-                    "set-search",
-                    &[
-                        (SearchPlace::Center, tr("Center", "По центру")),
-                        (SearchPlace::Right, tr("Right", "Справа")),
-                    ],
-                    s.titlebar.search,
-                    root,
-                    cx,
-                    |s, v| s.titlebar.search = v,
-                ),
             ),
         ]),
         None,
@@ -918,14 +828,13 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     )
                 })),
         )
-        .child(link(
-            "set-author",
-            "by aowshie".into(),
-            root,
-            |_, cx| cx.open_url("https://aowshie.cc/"),
-            false,
-            cx,
-        ));
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fade(theme::fg_3(), 0.6))
+                .child("by curze"),
+        );
     div()
         .flex()
         .flex_col()
@@ -983,7 +892,14 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 .flex_col()
                 .gap(px(12.))
                 .px(px(INSET))
-                .child(div().flex().justify_between().children(tiles))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_y(px(10.))
+                        .children(tiles),
+                )
                 .child(
                     div()
                         .text_size(px(12.5))

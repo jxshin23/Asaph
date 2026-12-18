@@ -20,7 +20,7 @@ Download the latest release from the [Releases](../../releases) page.
 - **Discord Rich Presence**: track, artist, artwork and progress, with editable lines and a live preview in settings. Optionally shows the line being sung in the member list
 - **Playlists**: covers from the first track, as on SoundCloud, a lock on private ones, and your own cover from the editor
 - **Streamer mode**: hides the window from screen sharing and recordings
-- **Light or dark theme**, macOS-style or Windows window buttons, four app icons
+- **Light or dark theme**, macOS-style or Windows window buttons, eight app icons
 - **Tray**: close to tray and start minimized
 - **Automatic updates**: signed releases, announced by the update button in the title bar
 - **English and Russian** interface

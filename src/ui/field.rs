@@ -23,7 +23,7 @@ pub fn field(
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(12.))
+        .rounded(px(if crate::theme::is_og() { 4. } else { 12. }))
         .cursor_text()
         .text_size(px(14.))
         .on_hover(move |inside: &bool, window: &mut Window, cx: &mut App| {
@@ -31,7 +31,7 @@ pub fn field(
             fade(inside, window, cx)
         })
         .on_click(move |_, window, cx| window.focus(&focus, cx))
-        .child(glass(12., hover))
+        .child(glass(if crate::theme::is_og() { 4. } else { 12. }, hover))
         .children(icon.map(|path| {
             svg()
                 .path(path)

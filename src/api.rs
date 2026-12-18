@@ -88,6 +88,17 @@ pub struct Item {
     /// A private playlist or track, shown with a lock.
     #[serde(default)]
     pub private: bool,
+    /// In the feed: who posted or reposted this, their avatar, and when they did.
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub actor_id: Option<u64>,
+    #[serde(default)]
+    pub actor_avatar: Option<String>,
+    #[serde(default)]
+    pub reposted: bool,
+    #[serde(default)]
+    pub posted: String,
 }
 
 #[derive(Clone)]
@@ -593,6 +604,14 @@ struct StreamLocation {
 struct Wrapped {
     track: Option<RawItem>,
     playlist: Option<RawItem>,
+    /// In the stream: "track", "track-repost", "playlist" or "playlist-repost".
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    /// In the stream: whoever posted or reposted the entry.
+    #[serde(default)]
+    user: Option<RawUser>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 impl Session {
@@ -721,7 +740,7 @@ impl Session {
     pub fn complete_library(&self, library: &mut Library) {
         if let Some(id) = library.user_id {
             std::thread::scope(|scope| {
-                let feed = scope.spawn(|| self.wrapped("/stream?limit=40"));
+                let feed = scope.spawn(|| self.feed_items("/stream?limit=40"));
                 let liked = scope.spawn(|| self.liked_ids().unwrap_or_default());
                 let recent = scope.spawn(|| self.wrapped("/me/play-history/tracks?limit=24"));
                 let at = usize::from(
@@ -1900,6 +1919,39 @@ impl Session {
         self.try_wrapped(path).unwrap_or_default()
     }
 
+    /// The stream: each entry also says who posted or reposted it, and when.
+    fn feed_items(&self, path: &str) -> Vec<Item> {
+        self.get::<Page<Wrapped>>(path)
+            .map(|page| {
+                page.collection
+                    .into_iter()
+                    .filter_map(|entry| {
+                        let reposted = entry
+                            .kind
+                            .as_deref()
+                            .is_some_and(|kind| kind.ends_with("repost"));
+                        let actor = entry.user.as_ref();
+                        let name = actor
+                            .and_then(|user| user.username.as_deref())
+                            .map(|name| clean(name, 120));
+                        let actor_id = actor.and_then(|user| user.id);
+                        let avatar = actor
+                            .and_then(|user| user.avatar_url.as_deref())
+                            .and_then(artwork_url);
+                        let posted = clean(entry.created_at.as_deref().unwrap_or_default(), 32);
+                        let mut found = item(entry.track.or(entry.playlist)?)?;
+                        found.actor = name;
+                        found.actor_id = actor_id;
+                        found.actor_avatar = avatar;
+                        found.reposted = reposted;
+                        found.posted = posted;
+                        Some(found)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn try_wrapped(&self, path: &str) -> Option<Vec<Item>> {
         self.get::<Page<Wrapped>>(path)
             .map(|page| {
@@ -2278,6 +2330,11 @@ fn item(raw: RawItem) -> Option<Item> {
         created: clean(raw.created_at.as_deref().unwrap_or_default(), 32),
         genre: clean(raw.genre.as_deref().unwrap_or_default(), 40),
         private: raw.sharing.as_deref() == Some("private"),
+        actor: None,
+        actor_id: None,
+        actor_avatar: None,
+        reposted: false,
+        posted: String::new(),
     })
 }
 

@@ -18,6 +18,10 @@ pub fn rgba(icon: AppIcon, size: u32) -> Option<(Vec<u8>, u32, u32)> {
         AppIcon::Two => include_bytes!("../../assets/appicons/2.png"),
         AppIcon::Three => include_bytes!("../../assets/appicons/3.png"),
         AppIcon::Four => include_bytes!("../../assets/appicons/4.png"),
+        AppIcon::Five => include_bytes!("../../assets/appicons/5.png"),
+        AppIcon::Six => include_bytes!("../../assets/appicons/6.png"),
+        AppIcon::Seven => include_bytes!("../../assets/appicons/7.png"),
+        AppIcon::Eight => include_bytes!("../../assets/appicons/8.png"),
     };
     let image = image::load_from_memory(bytes).ok()?.to_rgba8();
     let image = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);

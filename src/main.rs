@@ -15,6 +15,7 @@ mod native;
 mod settings;
 mod storage;
 mod taskbar;
+mod tempo;
 mod theme;
 mod thumb;
 mod token;

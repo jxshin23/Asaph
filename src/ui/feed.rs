@@ -10,6 +10,7 @@ use super::player::button;
 use super::{List, Page, Root, artwork, heading, input, skeleton, slider};
 
 const ART: f32 = 144.;
+const OG_ART: f32 = 160.;
 const SIDE_GAP: f32 = 24.;
 const SIDE_SLIDE: std::time::Duration = std::time::Duration::from_millis(360);
 const PLAY: f32 = 40.;
@@ -28,6 +29,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let tracks = &root.library.feed;
     let signed = root.library.user_id.is_some();
     let open = side_open(root);
+    let visible: Vec<usize> = (0..tracks.len())
+        .filter(|&index| root.feed_reposts || !tracks[index].reposted)
+        .collect();
     let column = div()
         .flex_1()
         .min_w_0()
@@ -41,18 +45,26 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex()
                 .items_start()
                 .justify_between()
+                .when(theme::is_og(), |el| el.items_center())
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(heading(crate::i18n::tr("Feed")))
-                        .child(div().text_color(theme::fg_2()).child(crate::i18n::tr(
+                        .when(!theme::is_og(), |el| {
+                            el.child(heading(crate::i18n::tr("Feed")))
+                        })
+                        .child(div().text_color(if theme::is_og() { theme::fg() } else { theme::fg_2() }).when(theme::is_og(), |el| {
+                            el.text_size(px(28.))
+                                .line_height(px(36.))
+                                .font_weight(FontWeight::BOLD)
+                        }).child(crate::i18n::tr(
                             crate::i18n::tr(
                                 "Hear the latest posts from the people you\u{2019}re following:",
                             ),
                         ))),
-                ),
+                )
+                .when(theme::is_og(), |el| el.child(reposts_toggle(root, cx))),
         )
         .when(tracks.is_empty(), |el| {
             el.child(
@@ -69,18 +81,21 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 &root.lazy,
                 "feed",
                 &root.feed_scroll.handle,
-                tracks
+                visible
                     .iter()
-                    .map(|item| SharedString::from(item.id.clone()))
+                    .map(|&index| SharedString::from(tracks[index].id.clone()))
                     .collect(),
                 220.,
                 8.,
-                |index| card(List::Feed, index, &tracks[index], root, cx),
+                |index| {
+                    let real = visible[index];
+                    card(List::Feed, real, &tracks[real], root, cx)
+                },
             ))
         });
     let width = super::side::WIDTH + SIDE_GAP;
     page().track_scroll(&root.feed_scroll.handle).child(
-        div()
+        theme::contain(div())
             .flex()
             .items_start()
             .child(column)
@@ -111,6 +126,104 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 )
             }),
     )
+}
+
+/// The website's "Reposts" switch: orange when reposted tracks are listed.
+fn reposts_toggle(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let key = "feed-reposts";
+    let target = if root.feed_reposts { 1. } else { 0. };
+    root.fades.glide(
+        "feed-reposts-on",
+        target,
+        std::time::Duration::from_millis(200),
+        target,
+    );
+    let on = root.fades.value_or("feed-reposts-on", target);
+    root.fades
+        .pressable(div().id(key), key)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_pointer()
+        .opacity(root.fades.dim(key))
+        .on_hover(root.fades.hover(key))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.feed_reposts = !this.feed_reposts;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .text_size(px(14.))
+                .text_color(theme::fg_2())
+                .child(crate::i18n::tr("Reposts")),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(40.))
+                .h(px(22.))
+                .rounded_full()
+                .bg(theme::mix(theme::card(), gpui::rgb(theme::ORANGE), on))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .left(px(3. + 18. * on))
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(gpui::rgb(0xffffff)),
+                ),
+        )
+}
+
+/// The line above a feed post on the website: who posted or reposted it, and when.
+fn og_actor(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let name = track.actor.clone().unwrap_or_default();
+    let verb = match (track.reposted, track.track_id.is_some()) {
+        (true, true) => "reposted a track",
+        (true, false) => "reposted a playlist",
+        (false, true) => "posted a track",
+        (false, false) => "posted a playlist",
+    };
+    let id = track.id.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(artwork(
+            root.image(track.actor_avatar.as_ref(), 40.),
+            40.,
+            20.,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .child(div().flex_none().child(link_text(
+                    format!("actor-{id}"),
+                    name,
+                    track.actor_id.map(Page::User),
+                    14.,
+                    20.,
+                    theme::fg(),
+                    true,
+                    root,
+                    cx,
+                )))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::fg_2())
+                        .child(format!("{verb} {}", super::ago(&track.posted))),
+                ),
+        )
 }
 
 pub fn side_open(root: &Root) -> f32 {
@@ -216,7 +329,11 @@ pub fn card(
             el.cursor_pointer()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(page, cx)))
         })
-        .child(artwork(root.image(track.artwork.as_ref(), ART), ART, 8.));
+        .child(artwork(
+            root.image(track.artwork.as_ref(), if theme::is_og() { OG_ART } else { ART }),
+            if theme::is_og() { OG_ART } else { ART },
+            if theme::is_og() { 2. } else { 8. },
+        ));
 
     let set = root.set_detail(track);
     let set_index = set.as_ref().and_then(|(_, set)| {
@@ -283,7 +400,9 @@ pub fn card(
                     .flex_col()
                     .items_end()
                     .gap(px(6.))
-                    .when(!track.created.is_empty(), |el| {
+                    .when(
+                        !track.created.is_empty() && !(theme::is_og() && track.actor.is_some()),
+                        |el| {
                         el.child(
                             div()
                                 .text_size(px(13.))
@@ -319,9 +438,10 @@ pub fn card(
         .gap(px(12.))
         .child(header);
     if let Some(track_id) = track.track_id {
-        body = body
-            .child(wave(&id, list, index, root, track, cx))
-            .child(comment_field(track_id, FIELD, false, None, root, cx));
+        body = body.child(wave(&id, list, index, root, track, cx));
+        if !theme::is_og() {
+            body = body.child(comment_field(track_id, FIELD, false, None, root, cx));
+        }
     }
     if let Some((key, set)) = &set {
         let shown = set_index.unwrap_or(0);
@@ -378,14 +498,25 @@ pub fn card(
     }
     body = body.child(actions(track, root, cx));
 
-    super::menu::context(div().id(key), track, cx)
+    let row = super::menu::context(div().id(key), track, cx)
         .flex()
         .items_start()
-        .gap(px(20.))
-        .p(px(12.))
+        .gap(px(if theme::is_og() { 16. } else { 20. }))
+        .p(px(if theme::is_og() { 0. } else { 12. }))
+        .when(theme::is_og(), |el| el.py(px(16.)))
         .child(art)
-        .child(body)
-        .into_any_element()
+        .child(body);
+    if theme::is_og() && track.actor.is_some() {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pt(px(8.))
+            .child(og_actor(track, root, cx))
+            .child(row)
+            .into_any_element();
+    }
+    row.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -465,24 +596,44 @@ pub fn play_button(
     playing: bool,
     root: &Root,
     cx: &mut Context<Root>,
-) -> impl IntoElement {
-    button(
-        format!("play-{id}"),
-        if current && root.buffering() {
-            "icons/spinner.svg"
-        } else if playing {
-            "icons/pause.svg"
-        } else {
-            "icons/play.svg"
-        },
-        PLAY,
-        24.,
-        None,
-        &root.fades,
-    )
-    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-        play_or_toggle(this, list, index, current, cx)
-    }))
+) -> gpui::AnyElement {
+    let glyph = if current && root.buffering() {
+        "icons/spinner.svg"
+    } else if playing {
+        "icons/pause.svg"
+    } else {
+        "icons/play.svg"
+    };
+    if theme::is_og() {
+        let key = SharedString::from(format!("play-{id}"));
+        let hover = root.fades.value(&key);
+        return root
+            .fades
+            .pressable(div().id(key.clone()), &key)
+            .flex_none()
+            .size(px(PLAY))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .opacity(root.fades.dim(&key))
+            .on_hover(root.fades.hover(key.clone()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                play_or_toggle(this, list, index, current, cx)
+            }))
+            .child(
+                svg()
+                    .path(glyph)
+                    .size(px(24.))
+                    .text_color(theme::mix(theme::fg(), theme::icon_hover(), hover)),
+            )
+            .into_any_element();
+    }
+    button(format!("play-{id}"), glyph, PLAY, 24., None, &root.fades)
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            play_or_toggle(this, list, index, current, cx)
+        }))
+        .into_any_element()
 }
 
 pub fn wave(
@@ -638,9 +789,19 @@ fn paint_wave(
     }
     let upper = (height * UPPER).round();
     let lower = height - upper - 1.;
-    let played = theme::fg();
-    let preview = theme::fade(theme::fg(), PREVIEW);
-    let rest = theme::fg_3();
+    let og = theme::is_og();
+    let orange = gpui::rgb(theme::ORANGE);
+    let played = if og { orange } else { theme::fg() };
+    let preview = if og {
+        theme::fade(orange, 0.6)
+    } else {
+        theme::fade(theme::fg(), PREVIEW)
+    };
+    let rest = if og {
+        theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x999999))
+    } else {
+        theme::fg_3()
+    };
     let left = bounds.origin.x;
     let base = bounds.origin.y + px(upper);
     for bar in 0..count {
@@ -805,7 +966,7 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
             div()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(if theme::is_og() { 6. } else { 12. }))
                 .when(likeable, |el| {
                     let target = track.clone();
                     let key = SharedString::from(format!("like-{}", track.id));
@@ -822,6 +983,13 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                             .items_center()
                             .gap(px(4.))
                             .cursor_pointer()
+                            .when(theme::is_og(), |el| {
+                                el.h(px(26.))
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .bg(theme::card())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
                             .opacity(root.fades.dim(&key))
                             .text_color(color)
                             .on_hover(root.fades.hover(key))
@@ -859,6 +1027,13 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                             .items_center()
                             .gap(px(4.))
                             .cursor_pointer()
+                            .when(theme::is_og(), |el| {
+                                el.h(px(26.))
+                                    .px(px(8.))
+                                    .rounded(px(4.))
+                                    .bg(theme::card())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
                             .opacity(root.fades.dim(&key))
                             .text_color(color)
                             .on_hover(root.fades.hover(key))

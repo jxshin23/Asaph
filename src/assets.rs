@@ -37,6 +37,7 @@ icons!(
     "heart_fill",
     "lock",
     "equalizer",
+    "tempo",
     "set_dock",
     "link",
     "logo",

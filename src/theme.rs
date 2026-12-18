@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Rgba, rgb, rgba};
+use gpui::{Rgba, Styled, px, rgb, rgba};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -23,6 +23,29 @@ pub fn is_classic() -> bool {
     CLASSIC.load(Ordering::Relaxed)
 }
 
+static OG: AtomicBool = AtomicBool::new(false);
+
+pub fn set_og(og: bool) {
+    OG.store(og, Ordering::Relaxed);
+}
+
+/// The "og" style: the SoundCloud website's own header, tabs, cards and waveform.
+pub fn is_og() -> bool {
+    OG.load(Ordering::Relaxed)
+}
+
+/// The width of the SoundCloud website's content column.
+pub const OG_WIDTH: f32 = 1208.;
+
+/// Centers a page's content in the website's column in the og style; other styles are unchanged.
+pub fn contain<E: Styled>(el: E) -> E {
+    if is_og() {
+        el.w_full().max_w(px(OG_WIDTH)).mx_auto()
+    } else {
+        el
+    }
+}
+
 pub fn top_bar_height() -> f32 {
     if is_classic() { 46. } else { 56. }
 }
@@ -43,7 +66,13 @@ pub fn page_bottom() -> f32 {
 
 /// Corner radius: the original design is squarer than the glass one.
 pub fn radius(modern: f32) -> f32 {
-    if is_classic() { modern.min(4.) } else { modern }
+    if is_og() {
+        modern.min(2.)
+    } else if is_classic() {
+        modern.min(4.)
+    } else {
+        modern
+    }
 }
 
 pub const ORANGE: u32 = 0xff5500;
@@ -82,6 +111,9 @@ pub const FONT: &str = "Segoe UI Variable Text";
 pub const ICON_FONT: &str = "Segoe Fluent Icons";
 
 pub fn bg() -> Rgba {
+    if is_og() {
+        return pick(rgb(0x111111), rgb(0xffffff));
+    }
     if is_classic() {
         return pick(rgb(0x121212), rgb(0xffffff));
     }
@@ -90,11 +122,17 @@ pub fn bg() -> Rgba {
 
 /// The solid fill of the classic header and player bar.
 pub fn bar() -> Rgba {
+    if is_og() {
+        return pick(rgb(0x111111), rgb(0xffffff));
+    }
     pick(rgb(0x121212), rgb(0xffffff))
 }
 
 /// The hairline under the classic header and over the classic player.
 pub fn bar_edge() -> Rgba {
+    if is_og() {
+        return pick(rgb(0x1f1f1f), rgb(0xe5e5e5));
+    }
     pick(rgb(0x2a2a2a), rgb(0xe5e5e5))
 }
 
@@ -156,6 +194,9 @@ pub fn popover() -> Rgba {
 }
 
 pub fn player() -> Rgba {
+    if is_og() {
+        return pick(rgb(0x1f1f1f), rgb(0xffffff));
+    }
     if is_classic() {
         return pick(rgb(0x121212), rgb(0xffffff));
     }

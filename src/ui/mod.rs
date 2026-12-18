@@ -29,6 +29,7 @@ mod side;
 mod sign_in;
 mod slider;
 mod switch;
+mod tempo_panel;
 mod top_bar;
 mod volume;
 
@@ -388,6 +389,7 @@ pub struct Root {
     lyrics: HashMap<u64, lyrics::Fetched>,
     lyric_view: lyrics::View,
     eq_view: equalizer::View,
+    tempo_view: tempo_panel::View,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
     shuffle: bool,
@@ -408,6 +410,8 @@ pub struct Root {
     grid_width: Rc<std::cell::Cell<f32>>,
     library_view: LibraryView,
     likes_grid: bool,
+    /// The feed's "Reposts" switch in the og style: whether reposted tracks are listed.
+    feed_reposts: bool,
     viewport_h: f32,
     sticky: side::Sticky,
     feed_side: bool,
@@ -633,6 +637,7 @@ impl Root {
             grid_width: Rc::default(),
             library_view: LibraryView::default(),
             likes_grid: true,
+            feed_reposts: true,
             viewport_h: 0.,
             sticky: Default::default(),
             feed_side: false,
@@ -646,6 +651,7 @@ impl Root {
             lyrics: HashMap::new(),
             lyric_view: lyrics::View::default(),
             eq_view: equalizer::View::default(),
+            tempo_view: tempo_panel::View::default(),
             settings_screen: settings::Screen::Main,
             rpc_details: cx
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
@@ -3917,7 +3923,8 @@ impl Render for Root {
         crate::lottie::set_scale(self.scale);
         self.frame += 1;
         self.active = window.is_window_active();
-        theme::set_glass(self.settings.general.blur && self.active && !theme::is_classic());
+        // Panels always get a solid fill now that the blur option is gone.
+        theme::set_glass(false);
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         if !wanted.is_empty() {
             self.request_images(wanted, cx);
@@ -4048,6 +4055,7 @@ impl Render for Root {
             )
             .children(player::render(self, cx))
             .children(equalizer::render(self, cx))
+            .children(tempo_panel::render(self, cx))
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))
             })

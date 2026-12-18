@@ -47,7 +47,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .min_w_0()
             .track_scroll(&root.home_scroll.handle)
             .child(
-                div()
+                theme::contain(div())
                     .flex()
                     .items_start()
                     .child(main)

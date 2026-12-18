@@ -18,6 +18,19 @@ pub fn render(
     account_state: Account,
     window: &Window,
     cx: &mut Context<Root>,
+) -> AnyElement {
+    if theme::is_og() {
+        og_bar(root, account_state, window, cx)
+    } else {
+        render_default(root, account_state, window, cx).into_any_element()
+    }
+}
+
+fn render_default(
+    root: &Root,
+    account_state: Account,
+    window: &Window,
+    cx: &mut Context<Root>,
 ) -> impl IntoElement {
     let fades = &root.fades;
     let page = root.page;
@@ -89,6 +102,407 @@ pub fn render(
         })
         .children(after)
         .child(search(root, window, cx))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The "og" header: the SoundCloud website's own bar. A logo, Home / Feed / Library as text tabs
+// with an underline, a wide search field, the Go+ / Artist Pro / Artist Studio / Upload links, then
+// the avatar with its chevron, the bell, messages and the "more" button on the right.
+// ---------------------------------------------------------------------------------------------
+
+// The search field is at least this wide, and grows with the window up to the maximum so the
+// header has no big empty stretch after Upload and Likes.
+const OG_SEARCH: f32 = 347.;
+const OG_SEARCH_MAX: f32 = 900.;
+
+fn og_tab(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+    on_click: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+) -> impl IntoElement {
+    let hover = root.fades.value(id);
+    let strong = theme::icon_hover();
+    let soft = theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x333333));
+    root.fades
+        .pressable(div().id(id), id)
+        .h_full()
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .border_b_2()
+        .border_color(if active { strong } else { theme::clear() })
+        .cursor_pointer()
+        .occlude()
+        .opacity(root.fades.dim(id))
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if active {
+            strong
+        } else {
+            theme::mix(soft, strong, hover)
+        })
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+        .child(crate::i18n::tr(label))
+}
+
+fn og_link(
+    id: &'static str,
+    label: &'static str,
+    color: gpui::Rgba,
+    url: &'static str,
+    root: &Root,
+) -> impl IntoElement {
+    let hover = root.fades.value(id);
+    root.fades
+        .pressable(div().id(id), id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h_full()
+        .cursor_pointer()
+        .occlude()
+        .opacity(root.fades.dim(id))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::mix(color, gpui::rgb(0xffffff), hover * 0.3))
+        .on_hover(root.fades.hover(id))
+        .on_click(move |_, _, cx| cx.open_url(url))
+        .child(label)
+}
+
+/// A text link in the header that runs something inside the app, like the "Likes" link. It reads as
+/// the current page (brighter text) while `active` is set.
+fn og_action(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+    on_click: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+) -> impl IntoElement {
+    let hover = root.fades.value(id);
+    let strong = theme::icon_hover();
+    let soft = theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x333333));
+    root.fades
+        .pressable(div().id(id), id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h_full()
+        .cursor_pointer()
+        .occlude()
+        .opacity(root.fades.dim(id))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active {
+            strong
+        } else {
+            theme::mix(soft, strong, hover)
+        })
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+        .child(crate::i18n::tr(label))
+}
+
+fn og_search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let hovered = root.field_hovered.clone();
+    let fade = root.fades.hover("search");
+    let focus = root.search_input.read(cx).focus_handle().clone();
+    div()
+        .id("search")
+        .on_hover(move |inside: &bool, window: &mut Window, cx: &mut App| {
+            hovered.set(*inside);
+            fade(inside, window, cx)
+        })
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .flex_1()
+        .min_w(px(OG_SEARCH))
+        .max_w(px(OG_SEARCH_MAX))
+        .h(px(36.))
+        .px(px(12.))
+        .rounded(px(4.))
+        .bg(theme::card())
+        .cursor_text()
+        .occlude()
+        .on_click(move |_, window, cx| window.focus(&focus, cx))
+        .on_action(
+            cx.listener(|this, _: &super::input::Submit, window, cx| this.run_search(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &super::input::Cancel, window, cx| {
+            window.focus(&this.focus, cx);
+            cx.notify();
+        }))
+        .child(div().flex_1().min_w_0().child(root.search_input.clone()))
+        .child(icon("icons/search.svg", 18.).text_color(theme::fg_2()))
+}
+
+fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>) -> AnyElement {
+    let fades = &root.fades;
+    let page = root.page;
+    let own_likes = root
+        .library
+        .user_id
+        .is_some_and(|id| page == Page::People(People::Likes, id));
+    let back = !root.history.is_empty()
+        && !own_likes
+        && !matches!(page, Page::Home | Page::Feed | Page::Library(_));
+    let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
+    let controls = window_controls(
+        window,
+        fades,
+        cfg!(target_os = "macos")
+            || root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
+        left,
+    );
+    let (before, after) = if left {
+        (Some(controls), None)
+    } else {
+        (None, Some(controls))
+    };
+    let in_library = matches!(page, Page::Library(_));
+    let signed = account.signed_in;
+
+    let mut nav = div()
+        .flex()
+        .items_center()
+        .h_full()
+        .gap(px(4.))
+        .child(og_tab(
+            "og-home",
+            "Home",
+            page == Page::Home,
+            root,
+            cx,
+            |this, cx| this.open(Page::Home, cx),
+        ));
+    if root.settings.titlebar.show_feed {
+        nav = nav.child(og_tab(
+            "og-feed",
+            "Feed",
+            page == Page::Feed,
+            root,
+            cx,
+            |this, cx| this.open(Page::Feed, cx),
+        ));
+    }
+    if root.signed_in_now() && root.settings.titlebar.show_library {
+        nav = nav.child(og_tab(
+            "og-library",
+            "Library",
+            in_library,
+            root,
+            cx,
+            |this, cx| this.open(Page::Library(super::Lib::Overview), cx),
+        ));
+    }
+
+    let mut links = div()
+        .flex()
+        .items_center()
+        .h_full()
+        .gap(px(24.))
+        // A little extra room after the search field moves Upload (and Likes) to the right.
+        .pl(px(16.))
+        .child(og_link(
+            "og-upload",
+            "Upload",
+            theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x333333)),
+            "https://soundcloud.com/upload",
+            root,
+        ));
+    if root.signed_in_now() && root.settings.titlebar.show_likes {
+        links = links.child(og_action(
+            "og-likes",
+            "Likes",
+            own_likes,
+            root,
+            cx,
+            |this, cx| this.open_likes(cx),
+        ));
+    }
+
+    let cluster = if !signed {
+        div().flex().items_center().child(
+            fades
+                .pressable(div().id("sign-in"), "sign-in")
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .px(px(16.))
+                .rounded(px(4.))
+                .bg(theme::accent())
+                .text_color(theme::on_accent())
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .occlude()
+                .opacity((1. - 0.12 * fades.value("sign-in")) * fades.dim("sign-in"))
+                .on_hover(fades.hover("sign-in"))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.sign_in(window, cx)))
+                .child(crate::i18n::tr("Sign in")),
+        )
+    } else {
+        let bell = root.bell_hovered.clone();
+        let mail = root.chat.hovered.clone();
+        let unread = root.chat.unread();
+        let avatar = fades
+            .pressable(div().id("profile"), "profile")
+            .flex_none()
+            .size(px(28.))
+            .rounded_full()
+            .bg(theme::card())
+            .cursor_pointer()
+            .occlude()
+            .overflow_hidden()
+            .opacity(fades.dim("profile"))
+            .on_hover(fades.hover("profile"))
+            .when_some(account.user_id, |el, id| {
+                el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open(Page::User(id), cx)
+                }))
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.profile_menu = !this.profile_menu;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .when_some(account.avatar, |el, avatar| {
+                el.child(img(avatar).size_full().rounded_full())
+            });
+        let chevron = fades
+            .pressable(div().id("og-chevron"), "og-chevron")
+            .flex_none()
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .occlude()
+            .opacity(fades.dim("og-chevron"))
+            .on_hover(fades.hover("og-chevron"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.profile_menu = !this.profile_menu;
+                cx.notify();
+            }))
+            .child(
+                icon("icons/chevron_right.svg", 14.)
+                    .text_color(theme::fg_2())
+                    .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        std::f32::consts::FRAC_PI_2,
+                    ))),
+            );
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                round_button("og-more", "icons/more.svg", fades)
+                    .on_hover(fades.hover("og-more"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(avatar)
+                    .child(chevron)
+                    .when(account.menu, |el| el.child(profile_menu(12., fades, cx))),
+            )
+            .child(
+                round_button("notifications", "icons/bell.svg", fades)
+                    .on_hover({
+                        let fade = fades.hover("notifications");
+                        move |inside: &bool, window: &mut Window, cx: &mut App| {
+                            bell.set(*inside);
+                            fade(inside, window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        round_button("messages", "icons/mail.svg", fades)
+                            .on_hover({
+                                let fade = fades.hover("messages");
+                                move |inside: &bool, window: &mut Window, cx: &mut App| {
+                                    mail.set(*inside);
+                                    fade(inside, window, cx)
+                                }
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_chat(cx))),
+                    )
+                    .when(unread, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(theme::accent()),
+                        )
+                    }),
+            )
+    };
+
+    div()
+        .id("top-bar")
+        .relative()
+        .flex_none()
+        .h(px(theme::top_bar_height()))
+        .w_full()
+        .flex()
+        .items_center()
+        .bg(theme::bar())
+        .border_b_1()
+        .border_color(theme::bar_edge())
+        .window_control_area(WindowControlArea::Drag)
+        .when(cfg!(target_os = "macos"), move_window)
+        .children(before)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(px(12.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(theme::OG_WIDTH))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(24.))
+                        .when(back, |el| el.child(back_button(true, fades, cx)))
+                        .when(root.settings.titlebar.show_logo, |el| {
+                            el.child(
+                                icon("icons/logo.svg", 32.).text_color(theme::icon_hover()),
+                            )
+                        })
+                        .child(nav)
+                        .child(og_search(root, cx))
+                        .child(links)
+                        .children(update(root, cx))
+                        .child(cluster),
+                ),
+        )
+        .children(after)
+        .into_any_element()
 }
 
 fn icon(path: &'static str, size: f32) -> gpui::Svg {
@@ -286,9 +700,7 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
     } else {
         SEARCH_WIDE
     };
-    let right = measured
-        && (root.settings.titlebar.search == crate::settings::SearchPlace::Right
-            || room < SEARCH_NARROW);
+    let right = measured && room < SEARCH_NARROW;
     let wide = if right {
         SEARCH_WIDE
             .min(account - nav - 2. * SEARCH_GAP)

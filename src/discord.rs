@@ -288,6 +288,11 @@ mod tests {
             created: String::new(),
             genre: String::new(),
             private: false,
+            actor: None,
+            actor_id: None,
+            actor_avatar: None,
+            reposted: false,
+            posted: String::new(),
         }
     }
 

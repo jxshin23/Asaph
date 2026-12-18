@@ -390,6 +390,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "auralis"
+version = "2.4.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "discord-rich-presence",
+ "dispatch2",
+ "embed-resource",
+ "flate2",
+ "gpui",
+ "gpui_platform",
+ "hmac",
+ "image",
+ "keyring",
+ "minisign-verify",
+ "mp3lame-encoder",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "resvg",
+ "rodio",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "souvlaki",
+ "symphonia",
+ "tempfile",
+ "tray-icon",
+ "unicode-segmentation",
+ "ureq",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5509,45 +5548,6 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "auralis"
-version = "2.4.1"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "block2 0.6.2",
- "discord-rich-presence",
- "dispatch2",
- "embed-resource",
- "flate2",
- "gpui",
- "gpui_platform",
- "hmac",
- "image",
- "keyring",
- "minisign-verify",
- "mp3lame-encoder",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "raw-window-handle",
- "resvg",
- "rodio",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "souvlaki",
- "symphonia",
- "tempfile",
- "tray-icon",
- "unicode-segmentation",
- "ureq",
- "webview2-com",
- "windows 0.62.2",
- "wry",
 ]
 
 [[package]]

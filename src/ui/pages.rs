@@ -1123,7 +1123,16 @@ fn counted_segments<T: Copy + PartialEq + 'static>(
                 .p(px(4.))
                 .rounded_full()
                 .child(glass(18., 0.))
-                .child(super::switch::render(id, 13., choices, root, cx)),
+                // The rounded pill is the only outline; the square highlight in the classic style
+                // would be a second one inside it.
+                .child(super::switch::render_with(
+                    id,
+                    13.,
+                    choices,
+                    !theme::is_classic(),
+                    root,
+                    cx,
+                )),
         )
         .into_any_element()
 }
@@ -2487,45 +2496,31 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     .child(crate::i18n::tr("Nothing here yet.")),
             );
         }
-        if root.settings.general.likes_grid {
-            let shape = super::library::grid(root);
-            return body.child(
-                div()
-                    .w_full()
-                    .relative()
-                    .child(super::library::grid_rows(
-                        "people-likes-grid",
-                        &view.items,
-                        |item| item.id.clone(),
-                        &shape,
-                        root,
-                        |index, item| {
-                            super::library::tile(
-                                "people-likes",
-                                index,
-                                item,
-                                shape.size,
-                                Some((List::People, index)),
-                                root,
-                                cx,
-                            )
-                        },
-                    ))
-                    .child(super::library::probe(root)),
-            );
-        }
-        return body.child(super::lazy::list(
-            &root.lazy,
-            "people-likes",
-            &root.detail_scroll.handle,
-            view.items
-                .iter()
-                .map(|item| SharedString::from(item.id.clone()))
-                .collect(),
-            220.,
-            8.,
-            |index| feed::card(List::People, index, &view.items[index], root, cx),
-        ));
+        let shape = super::library::grid(root);
+        return body.child(
+            div()
+                .w_full()
+                .relative()
+                .child(super::library::grid_rows(
+                    "people-likes-grid",
+                    &view.items,
+                    |item| item.id.clone(),
+                    &shape,
+                    root,
+                    |index, item| {
+                        super::library::tile(
+                            "people-likes",
+                            index,
+                            item,
+                            shape.size,
+                            Some((List::People, index)),
+                            root,
+                            cx,
+                        )
+                    },
+                ))
+                .child(super::library::probe(root)),
+        );
     }
     if view.people.is_empty() {
         return body.child(

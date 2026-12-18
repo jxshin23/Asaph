@@ -435,6 +435,73 @@ struct QueueSource {
     shelf: Shelf,
     eq: crate::eq::Equalizer,
     leveler: Leveler,
+    /// Speed and pitch. It stays out of the way (and the audio stays bit-for-bit as decoded)
+    /// until the first time either is changed, and after that for the rest of the track.
+    tempo: crate::tempo::Tempo,
+    warm: bool,
+    finishing: bool,
+    raw: Vec<f32>,
+}
+
+impl QueueSource {
+    /// Sets the per-chunk parameters of the later stages.
+    fn refresh(&mut self) {
+        self.gain = f32::from_bits(BOOST.load(Ordering::Relaxed));
+        let bass = BASS.load(Ordering::Relaxed);
+        self.ceiling = ceiling(self.gain, bass);
+        self.shelf.target = if bass { 1. } else { 0. };
+        self.eq.update();
+    }
+
+    /// Fills `chunk` with the next stretch of audio. `Some(true)` when it has some,
+    /// `Some(false)` when the decoder has not caught up yet, `None` at the end of the track.
+    fn refill(&mut self) -> Option<bool> {
+        let channels = (self.channels.get() as usize).max(1);
+        let engine = self.warm || !crate::tempo::is_default();
+        loop {
+            // Looked at before the queue is emptied: once it is set, nothing more is coming.
+            let over = self.queue.done.load(Ordering::SeqCst) || self.queue.cancelled();
+            self.raw.clear();
+            if let Ok(mut samples) = self.queue.samples.lock() {
+                let mut take = samples.len().min(CHUNK);
+                take -= take % channels;
+                self.raw.extend(samples.drain(..take));
+            }
+            self.queue.space.notify_all();
+            if !self.raw.is_empty() {
+                self.queue
+                    .played
+                    .fetch_add(self.raw.len() as u64, Ordering::Relaxed);
+            }
+            if !engine {
+                if self.raw.is_empty() {
+                    return if over { None } else { Some(false) };
+                }
+                std::mem::swap(&mut self.chunk, &mut self.raw);
+                self.refresh();
+                return Some(true);
+            }
+            self.warm = true;
+            self.tempo.push(&self.raw);
+            let ending = self.raw.is_empty() && over;
+            if ending && !self.finishing {
+                self.finishing = true;
+                self.tempo.finish();
+            }
+            self.tempo.pull(&mut self.chunk);
+            if !self.chunk.is_empty() {
+                self.refresh();
+                return Some(true);
+            }
+            if ending {
+                return None;
+            }
+            if self.raw.is_empty() {
+                return Some(false);
+            }
+            // Took in audio but not enough yet for a first frame: take more.
+        }
+    }
 }
 
 impl Iterator for QueueSource {
@@ -444,25 +511,11 @@ impl Iterator for QueueSource {
         if self.cursor >= self.chunk.len() {
             self.chunk.clear();
             self.cursor = 0;
-            if let Ok(mut samples) = self.queue.samples.lock() {
-                let take = samples.len().min(CHUNK);
-                self.chunk.extend(samples.drain(..take));
+            match self.refill() {
+                Some(true) => {}
+                Some(false) => return Some(0.0),
+                None => return None,
             }
-            self.queue.space.notify_all();
-            if self.chunk.is_empty() {
-                if self.queue.done.load(Ordering::SeqCst) || self.queue.cancelled() {
-                    return None;
-                }
-                return Some(0.0);
-            }
-            self.queue
-                .played
-                .fetch_add(self.chunk.len() as u64, Ordering::Relaxed);
-            self.gain = f32::from_bits(BOOST.load(Ordering::Relaxed));
-            let bass = BASS.load(Ordering::Relaxed);
-            self.ceiling = ceiling(self.gain, bass);
-            self.shelf.target = if bass { 1. } else { 0. };
-            self.eq.update();
         }
         let mut sample = self.chunk[self.cursor];
         self.cursor += 1;
@@ -612,6 +665,10 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 shelf: Shelf::new(rate.get(), channels.get() as usize),
                 eq: crate::eq::Equalizer::new(rate.get(), channels.get() as usize),
                 leveler: Leveler::new(rate.get(), channels.get() as usize),
+                tempo: crate::tempo::Tempo::new(rate.get(), channels.get() as usize),
+                warm: false,
+                finishing: false,
+                raw: Vec::new(),
             });
             playback.attached = true;
             if !paused {

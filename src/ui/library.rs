@@ -42,23 +42,28 @@ pub(super) fn probe(root: &Root) -> impl IntoElement {
 
 pub fn render(tab: Lib, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let tabs: Vec<(Lib, &'static str)> = Lib::ALL.iter().map(|&tab| (tab, tab.label())).collect();
-    let bar = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(segments(
-            "library-tab",
-            &tabs,
-            tab,
-            root,
-            cx,
-            |this, tab, cx| {
-                this.library_filter.update(cx, |input, cx| input.clear(cx));
-                this.library_query.clear();
-                this.show(Page::Library(tab), cx)
-            },
-        ));
+    let bar = if theme::is_og() {
+        og_tabs(tab, root, cx)
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(segments(
+                "library-tab",
+                &tabs,
+                tab,
+                root,
+                cx,
+                |this, tab, cx| {
+                    this.library_filter.update(cx, |input, cx| input.clear(cx));
+                    this.library_query.clear();
+                    this.show(Page::Library(tab), cx)
+                },
+            ))
+            .into_any_element()
+    };
     let shape = grid(root);
     let content = match tab {
         Lib::Overview => overview(&shape, root, cx),
@@ -95,16 +100,58 @@ pub fn render(tab: Lib, root: &Root, cx: &mut Context<Root>) -> impl IntoElement
         ),
         Lib::History => history(&shape, root, cx),
     };
-    pages::page("library-page", root).child(bar).child(
-        div()
-            .w_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(40.))
-            .child(probe(root))
-            .child(content),
-    )
+    pages::page("library-page", root)
+        .child(theme::contain(div()).child(bar))
+        .child(
+            theme::contain(div())
+                .w_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(40.))
+                .child(probe(root))
+                .child(content),
+        )
+}
+
+/// The website's library tabs: large grey text, the open one white with an underline.
+fn og_tabs(tab: Lib, root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    div()
+        .flex()
+        .items_end()
+        .gap(px(32.))
+        .children(Lib::ALL.iter().map(|&item| {
+            let id = SharedString::from(format!("og-lib-{}", item.label()));
+            let active = item == tab;
+            let hover = root.fades.value(&id);
+            root.fades
+                .pressable(div().id(id.clone()), &id)
+                .pb(px(6.))
+                .border_b_2()
+                .border_color(if active {
+                    theme::icon_hover()
+                } else {
+                    theme::clear()
+                })
+                .cursor_pointer()
+                .opacity(root.fades.dim(&id))
+                .text_size(px(24.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if active {
+                    theme::icon_hover()
+                } else {
+                    theme::mix(theme::fg_3(), theme::fg(), hover)
+                })
+                .on_hover(root.fades.hover(id.clone()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.library_filter.update(cx, |input, cx| input.clear(cx));
+                    this.library_query.clear();
+                    this.show(Page::Library(item), cx)
+                }))
+                .child(item.label())
+        }))
+        .into_any_element()
 }
 
 fn waiting(root: &Root) -> bool {
@@ -372,7 +419,7 @@ pub(super) fn tile(
     let art = super::menu::context(root.fades.pressable(div().id(key.clone()), &key), item, cx)
         .relative()
         .size(px(size))
-        .rounded(px(12.))
+        .rounded(px(if theme::is_og() { 2. } else { 12. }))
         .overflow_hidden()
         .bg(theme::card())
         .opacity(root.fades.dim(&key))
@@ -387,7 +434,11 @@ pub(super) fn tile(
                 this.open(page, cx);
             }
         }))
-        .child(artwork(root.image(item.artwork.as_ref(), size), size, 12.))
+        .child(artwork(
+            root.image(item.artwork.as_ref(), size),
+            size,
+            if theme::is_og() { 2. } else { 12. },
+        ))
         .when(playable || set, |el| {
             el.child(
                 div()
@@ -667,8 +718,8 @@ fn heading(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(20.))
-                .line_height(px(28.))
+                .text_size(px(if theme::is_og() { 16. } else { 20. }))
+                .line_height(px(if theme::is_og() { 24. } else { 28. }))
                 .font_weight(FontWeight::BOLD)
                 .truncate()
                 .child(crate::i18n::tr(title)),
@@ -685,7 +736,7 @@ fn heading(
             .flex_none()
             .w(px(FIELD_WIDTH))
             .h(px(36.))
-            .rounded_full(),
+            .rounded(px(if theme::is_og() { 4. } else { 999. })),
         )
         .into_any_element()
 }
@@ -734,10 +785,12 @@ fn toggle(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(10.))
+        .rounded(px(if theme::is_og() { 2. } else { 10. }))
         .cursor_pointer()
         .opacity(root.fades.dim(key))
-        .bg(if on {
+        .bg(if theme::is_og() {
+            theme::card()
+        } else if on {
             theme::glass_active()
         } else {
             theme::mix(theme::clear(), theme::glass(), hover)
@@ -749,7 +802,9 @@ fn toggle(
                 cx.notify();
             }
         }))
-        .child(svg().path(icon).size(px(18.)).text_color(if on {
+        .child(svg().path(icon).size(px(18.)).text_color(if theme::is_og() {
+            if on { theme::accent() } else { theme::fg() }
+        } else if on {
             theme::fg()
         } else {
             theme::fg_3()
@@ -765,8 +820,8 @@ fn likes(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(20.))
-                .line_height(px(28.))
+                .text_size(px(if theme::is_og() { 16. } else { 20. }))
+                .line_height(px(if theme::is_og() { 24. } else { 28. }))
                 .font_weight(FontWeight::BOLD)
                 .truncate()
                 .child(crate::i18n::tr("Hear the tracks you've liked:")),
@@ -799,6 +854,14 @@ fn likes(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         }),
                 )
         })
+        .when(theme::is_og(), |el| {
+            el.child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(theme::fg_2())
+                    .child(crate::i18n::tr("View")),
+            )
+        })
         .child(toggle(
             "lib-view-grid",
             "icons/grid.svg",
@@ -819,13 +882,17 @@ fn likes(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
             super::field::field(
                 "likes-filter",
                 &root.likes_filter,
-                Some("icons/search.svg"),
+                if theme::is_og() {
+                    None
+                } else {
+                    Some("icons/search.svg")
+                },
                 root,
                 cx,
             )
-            .w(px(FIELD_WIDTH))
+            .w(px(if theme::is_og() { 307. } else { FIELD_WIDTH }))
             .h(px(36.))
-            .rounded_full(),
+            .rounded(px(if theme::is_og() { 4. } else { 999. })),
         );
     let body = div().flex().flex_col().gap(px(24.)).child(toolbar);
     let Some(view) = root.likes_view.as_ref() else {
