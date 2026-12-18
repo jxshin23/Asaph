@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::http;
 
-const FEED: &str = "https://github.com/aowshie/soundcloud-awe/releases/latest/download/latest.json";
+const FEED: &str = "https://github.com/jxshin23/Rustsoundcloud-desktop/releases/latest/download/latest.json";
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEyODIyOUI2QTZBMDZDMjcKUldRbmJLQ210aW1DRW1SanhHZmNkOWVsMXdxdTZOZGZoTlBQTmgwZm9vOTVOdFEyajhDMmpHRkQK";
 const FEED_LIMIT: u64 = 64 * 1024;
 const INSTALLER_LIMIT: u64 = 200 * 1024 * 1024;
@@ -55,7 +55,7 @@ fn parse(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 fn trusted(url: &str) -> bool {
-    url.starts_with("https://github.com/aowshie/soundcloud-awe/releases/download/")
+    url.starts_with("https://github.com/jxshin23/Rustsoundcloud-desktop/releases/download/")
         && url.len() < 512
 }
 
