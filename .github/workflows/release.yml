@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw "The release tag must be $tag."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - run: cargo build --release --locked
+
+      - name: Build installer
+        id: installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) {
+            choco install nsis -y --no-progress | Out-Null
+          }
+          New-Item -ItemType Directory -Force release/out | Out-Null
+          $setup = (Resolve-Path release/out).Path + "\SoundCloud_${env:VERSION}_x64-setup.exe"
+          & $nsis "/DOUTFILE=$setup" "/DBINARY=$((Resolve-Path target/release/soundcloud.exe).Path)" "/DVERSION=$env:VERSION" release/installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+
+      - name: Verify Windows installation
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "SoundCloud-test"
+          $install = Start-Process -FilePath $env:SETUP -ArgumentList "/S /D=$dir" -WindowStyle Hidden -PassThru
+          if (!$install.WaitForExit(90000) -or $install.ExitCode -ne 0) { throw 'Installation failed.' }
+          $installed = Join-Path $dir "SoundCloud.exe"
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/soundcloud.exe).Hash) {
+            throw 'Installed executable does not match the build.'
+          }
+          if (!(Test-Path (Join-Path $dir "uninstall.exe"))) { throw 'Missing uninstaller.' }
+
+      - name: Sign installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SETUP: ${{ steps.installer.outputs.setup }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version $env:VERSION $env:SETUP
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path "$env:SETUP.sig")) { throw 'Signing failed.' }
+
+      - name: Write updater manifest
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          $signature = (Get-Content "$env:SETUP.sig" -Raw).Trim()
+          $name = Split-Path $env:SETUP -Leaf
+          $source = Get-Content src/update.rs -Raw
+          $pubkey = [regex]::Match($source, 'const PUBKEY: &str = "([^"]+)"').Groups[1].Value
+          $publicKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pubkey)) -split '\r?\n'
+          $keyId = [Convert]::ToHexString([Convert]::FromBase64String($publicKey[1]), 2, 8)
+          $lines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signature)) -split '\r?\n'
+          if ([Convert]::ToHexString([Convert]::FromBase64String($lines[1]), 2, 8) -ne $keyId) {
+            throw 'The installer must be signed with the key the app trusts.'
+          }
+          if ("version:$env:VERSION" -cnotin ($lines[2] -split '\s+')) {
+            throw "The signature must cover version $env:VERSION."
+          }
+          $platform = [ordered]@{
+            signature = $signature
+            url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name"
+          }
+          $feed = [ordered]@{
+            version = $env:VERSION
+            notes = "SoundCloud $env:VERSION"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = $platform
+              'windows-x86_64-nsis' = $platform
+            }
+          }
+          [IO.File]::WriteAllText("release/out/latest.json", ($feed | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
+
+      - name: Upload release draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          $files = $env:SETUP, "$env:SETUP.sig", 'release/out/latest.json'
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @files --clobber
+          } else {
+            gh release create $env:TAG @files --draft --title "SoundCloud ℮ $env:TAG" --notes "SoundCloud $env:TAG"
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Uploading the release failed.' }
+
+  macos:
+    # Runs after the Windows job, which checks the tag and uploads the release draft with
+    # latest.json. This job attaches the disk image and adds it to latest.json, signed with the
+    # same key, so the app on macOS offers the update too.
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read release version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "dmg=release/out/SoundCloud_${version}_universal.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Build app and disk image
+        run: release/macos.sh --universal
+
+      - name: Verify macOS installation
+        env:
+          DMG: ${{ steps.version.outputs.dmg }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          hdiutil verify "$DMG"
+          work=$(mktemp -d)
+          mkdir "$work/mount"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$DMG"
+          trap 'hdiutil detach "$work/mount"' EXIT
+          app="$work/SoundCloud.app"
+          ditto "$work/mount/SoundCloud.app" "$app"
+          codesign --verify --strict --all-architectures "$app"
+          lipo "$app/Contents/MacOS/soundcloud" -verify_arch arm64 x86_64
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          cmp "$app/Contents/MacOS/soundcloud" release/out/SoundCloud.app/Contents/MacOS/soundcloud
+
+      - name: Sign disk image
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version "$VERSION" "$DMG"
+          test -s "$DMG.sig"
+
+      - name: Add to release and updater manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          gh release download "$TAG" --pattern latest.json --dir release/out --clobber
+          signature=$(tr -d '\r\n' < "$DMG.sig")
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$DMG")"
+          jq --arg signature "$signature" --arg url "$url" \
+            '.platforms["darwin-aarch64"] = {signature: $signature, url: $url}
+             | .platforms["darwin-x86_64"] = {signature: $signature, url: $url}' \
+            release/out/latest.json > release/out/latest.json.new
+          mv release/out/latest.json.new release/out/latest.json
+          gh release upload "$TAG" "$DMG" "$DMG.sig" release/out/latest.json --clobber
