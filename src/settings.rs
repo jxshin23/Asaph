@@ -278,6 +278,8 @@ pub struct Settings {
     pub zoom: Option<f32>,
     pub equalizer: Equalizer,
     pub tempo: TempoSettings,
+    /// The last version whose "What's new" window was dismissed.
+    pub last_seen_version: Option<String>,
 }
 
 const LIMIT: u64 = 256 * 1024;
@@ -288,6 +290,11 @@ fn path() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let base = PathBuf::from(std::env::var_os("APPDATA")?);
     Some(base.join("dev.scawe.desktop").join("settings.json"))
+}
+
+/// True when no settings file exists yet, which means the app has never run on this machine.
+pub fn first_run() -> bool {
+    path().is_some_and(|path| !path.exists())
 }
 
 pub fn load() -> Settings {

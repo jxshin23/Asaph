@@ -41,6 +41,27 @@ impl Root {
         }).detach();
     }
 
+    /// Opens SoundCloud's upload page in an app window instead of the browser.
+    pub(super) fn open_upload(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(credentials) = self.session.credentials() else {
+            self.sign_in(window, cx);
+            return;
+        };
+        if let Some(control) = &self.upload_window {
+            control.activate();
+            return;
+        }
+        let (control, events) =
+            upload::open(Some(&credentials.access), window.bounds(), window.scale_factor());
+        self.upload_window = Some(control);
+        let origin = self.session.clone();
+        Self::watch_web(events, cx, move |this, _, _| {
+            if this.same_session(&origin) {
+                this.upload_window = None;
+            }
+        });
+    }
+
     pub(super) fn sign_in(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(control) = &self.sign_in_window {
             control.activate();
@@ -89,6 +110,9 @@ impl Root {
             self.restore_on_sign_in = false;
         }
         if let Some(control) = self.sign_in_window.take() {
+            control.close();
+        }
+        if let Some(control) = self.upload_window.take() {
             control.close();
         }
         for (_, control) in self.action_windows.drain() {

@@ -45,7 +45,7 @@ pub fn current() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-fn parse(version: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.trim_start_matches('v').split(['.', '-']);
     Some((
         parts.next()?.parse().ok()?,

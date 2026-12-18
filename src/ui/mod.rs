@@ -27,11 +27,13 @@ mod scroll;
 mod settings;
 mod side;
 mod sign_in;
+mod upload;
 mod slider;
 mod switch;
 mod tempo_panel;
 mod top_bar;
 mod volume;
+mod whats_new;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -351,6 +353,7 @@ pub struct Root {
     action_windows: HashMap<usize, crate::web::Control>,
     action_seq: usize,
     sign_in_window: Option<crate::web::Control>,
+    upload_window: Option<crate::web::Control>,
     pending_login: Option<crate::api::Credentials>,
     cache_revision: u64,
     #[cfg(target_os = "windows")]
@@ -364,6 +367,7 @@ pub struct Root {
     last_failure: Option<String>,
     chat: messages::Chat,
     entity_editor: Option<edit::Editor>,
+    whats_new: Option<whats_new::WhatsNew>,
     peek: peek::Peek,
     menu_stamp: usize,
     reposted: HashSet<u64>,
@@ -545,6 +549,8 @@ const QUEUE_AHEAD: usize = 3;
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Read before anything can write the settings file: no file means a fresh install.
+        let first_run = crate::settings::first_run();
         crate::lottie::set_scale(window.scale_factor());
         crate::lottie::warm(&[14., 15., 16., 18.]);
         let zoom = crate::settings::load()
@@ -577,6 +583,7 @@ impl Root {
             action_windows: HashMap::new(),
             action_seq: 0,
             sign_in_window: None,
+            upload_window: None,
             pending_login: None,
             cache_revision: 0,
             #[cfg(target_os = "windows")]
@@ -596,6 +603,7 @@ impl Root {
             last_failure: None,
             chat: messages::Chat::default(),
             entity_editor: None,
+            whats_new: None,
             peek: peek::Peek::default(),
             menu_stamp: 0,
             reposted: HashSet::new(),
@@ -712,6 +720,7 @@ impl Root {
         root.load(cx);
         root.watch_audio(cx);
         root.apply_settings(cx);
+        root.whats_new_on_start(first_run, cx);
         let (details, state) = (
             root.settings.discord.details.clone(),
             root.settings.discord.state.clone(),
@@ -4082,6 +4091,7 @@ impl Render for Root {
             .children(messages::popup(self, cx))
             .children(peek::render(self, cx))
             .children(menu::render(self, cx))
+            .children(whats_new::render(self, cx))
     }
 }
 

@@ -22,7 +22,7 @@ Download the latest release from the [Releases](../../releases) page.
 - **Streamer mode**: hides the window from screen sharing and recordings
 - **Light or dark theme**, macOS-style or Windows window buttons, eight app icons
 - **Tray**: close to tray and start minimized
-- **Automatic updates**: signed releases, announced by the update button in the title bar
+- **Automatic updates**: signed releases, announced by the update button in the title bar, with a "What's new" window the first time a new version starts
 - **English and Russian** interface
 
 ## ⚙ Building
@@ -47,7 +47,7 @@ To build the Windows installer locally, install [NSIS](https://nsis.sourceforge.
 
 To build `Auralis.app` and a disk image on macOS, run `release/macos.sh`, or `release/macos.sh --universal` for one app that runs on Apple silicon and Intel. Both land in `release/out`. The app is signed ad hoc; set `MACOS_SIGNING_IDENTITY` to a Developer ID identity to sign it for sharing.
 
-For a public update, raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The workflow builds, signs and attaches the installer and `latest.json`, then attaches a universal macOS disk image, signed with the same key, and adds it to `latest.json`. Keep using the original signing key so existing installations can verify the update.
+For a public update, write the release notes first: rename the `## Unreleased` section in `CHANGELOG.md` to `## <version>`. The same text is built into the app, which shows it in a "What's new" window the first time that version starts, and becomes the release notes on GitHub. The release workflow fails if the section is missing. Then raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The workflow builds, signs and attaches the installer and `latest.json`, then attaches a universal macOS disk image, signed with the same key, and adds it to `latest.json`. Keep using the original signing key so existing installations can verify the update.
 
 ## 📖 Usage
 

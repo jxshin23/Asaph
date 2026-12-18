@@ -35,6 +35,12 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
+      - name: Read release notes
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./release/notes.ps1 -Version $env:VERSION -Out release/out/notes.md
+
       - run: cargo build --release --locked
 
       - name: Build installer
@@ -104,7 +110,7 @@ jobs:
           }
           $feed = [ordered]@{
             version = $env:VERSION
-            notes = "Auralis $env:VERSION"
+            notes = (Get-Content release/out/notes.md -Raw -Encoding UTF8).Trim()
             pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             platforms = [ordered]@{
               'windows-x86_64' = $platform
@@ -124,8 +130,9 @@ jobs:
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @files --clobber
+            if ($LASTEXITCODE -eq 0) { gh release edit $env:TAG --notes-file release/out/notes.md }
           } else {
-            gh release create $env:TAG @files --draft --title "Auralis $env:TAG" --notes "Auralis $env:TAG"
+            gh release create $env:TAG @files --draft --title "Auralis $env:TAG" --notes-file release/out/notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw 'Uploading the release failed.' }
 

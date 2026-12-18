@@ -6,6 +6,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Push-Location $root
 cargo build --release
 Pop-Location
+& "$PSScriptRoot\notes.ps1" -Version $version -Out "$out\notes.md"
 $setup = "$out\Auralis_${version}_x64-setup.exe"
 $nsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'
 & $nsis "/DOUTFILE=$setup" "/DBINARY=$root\target\release\auralis.exe" "/DVERSION=$version" "$PSScriptRoot\installer.nsi"
@@ -14,7 +15,7 @@ $signature = (Get-Content "$setup.sig" -Raw).Trim()
 $name = Split-Path $setup -Leaf
 $feed = [ordered]@{
   version = $version
-  notes = "Auralis $version"
+  notes = (Get-Content "$out\notes.md" -Raw -Encoding UTF8).Trim()
   pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   platforms = [ordered]@{
     'windows-x86_64' = [ordered]@{

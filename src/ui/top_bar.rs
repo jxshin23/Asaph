@@ -149,31 +149,6 @@ fn og_tab(
         .child(crate::i18n::tr(label))
 }
 
-fn og_link(
-    id: &'static str,
-    label: &'static str,
-    color: gpui::Rgba,
-    url: &'static str,
-    root: &Root,
-) -> impl IntoElement {
-    let hover = root.fades.value(id);
-    root.fades
-        .pressable(div().id(id), id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .h_full()
-        .cursor_pointer()
-        .occlude()
-        .opacity(root.fades.dim(id))
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::mix(color, gpui::rgb(0xffffff), hover * 0.3))
-        .on_hover(root.fades.hover(id))
-        .on_click(move |_, _, cx| cx.open_url(url))
-        .child(label)
-}
-
 /// A text link in the header that runs something inside the app, like the "Likes" link. It reads as
 /// the current page (brighter text) while `active` is set.
 fn og_action(
@@ -205,6 +180,34 @@ fn og_action(
         })
         .on_hover(root.fades.hover(id))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_click(this, cx)))
+        .child(crate::i18n::tr(label))
+}
+
+/// Like `og_action`, but the click also gets the window, for links that open a window of their own.
+fn og_window_action(
+    id: &'static str,
+    label: &'static str,
+    root: &Root,
+    cx: &mut Context<Root>,
+    on_click: impl Fn(&mut Root, &Window, &mut Context<Root>) + 'static,
+) -> impl IntoElement {
+    let hover = root.fades.value(id);
+    let strong = theme::icon_hover();
+    let soft = theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x333333));
+    root.fades
+        .pressable(div().id(id), id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h_full()
+        .cursor_pointer()
+        .occlude()
+        .opacity(root.fades.dim(id))
+        .text_size(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::mix(soft, strong, hover))
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
         .child(crate::i18n::tr(label))
 }
 
@@ -310,12 +313,12 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
         .gap(px(24.))
         // A little extra room after the search field moves Upload (and Likes) to the right.
         .pl(px(16.))
-        .child(og_link(
+        .child(og_window_action(
             "og-upload",
             "Upload",
-            theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x333333)),
-            "https://soundcloud.com/upload",
             root,
+            cx,
+            |this, window, cx| this.open_upload(window, cx),
         ));
     if root.signed_in_now() && root.settings.titlebar.show_likes {
         links = links.child(og_action(

@@ -3,6 +3,7 @@
 mod api;
 mod assets;
 mod audio;
+mod changelog;
 mod discord;
 mod download;
 mod eq;

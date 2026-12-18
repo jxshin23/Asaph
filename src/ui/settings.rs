@@ -1027,7 +1027,7 @@ fn preview(root: &Root) -> AnyElement {
             .into_any_element();
     };
     let status_line = match presence.status {
-        StatusText::Name => "Auralis".to_owned(),
+        StatusText::Name => "SoundCloud".to_owned(),
         StatusText::State => presence.state.clone(),
         StatusText::Details => presence.details.clone(),
     };
@@ -1167,7 +1167,7 @@ fn preview(root: &Root) -> AnyElement {
                 .text_size(px(13.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{} Auralis", tr("Listening to", "Слушает"))),
+                .child(format!("{} SoundCloud", tr("Listening to", "Слушает"))),
         )
         .child(
             div()

@@ -306,6 +306,8 @@ pub fn tr(text: &'static str) -> &'static str {
         "Oldest" => "Старые",
         "Track time" => "По времени трека",
         "Reply" => "Ответить",
+        "What's new" => "Что нового",
+        "Got it" => "Понятно",
         _ => text,
     }
 }

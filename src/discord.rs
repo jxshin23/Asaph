@@ -2,7 +2,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use discord_rich_presence::activity::{
-    Activity, ActivityType, Assets, StatusDisplayType, Timestamps,
+    Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
 };
 
 use crate::settings::StatusText;
@@ -13,6 +13,9 @@ const APP_ID: &str = "1090770350251458592";
 /// spacing them evenly keeps every update landing, each with the newest state.
 const SPACING: Duration = Duration::from_millis(4200);
 const RETRY: Duration = Duration::from_secs(15);
+/// What "Listening to ..." says in the member list and on the profile card.
+const NAME: &str = "SoundCloud";
+const REPO: &str = "https://github.com/jxshin23/Auralis";
 
 #[derive(Clone, PartialEq)]
 pub struct Presence {
@@ -64,7 +67,7 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         assets = assets.large_url(url.as_str());
     }
     let mut activity = Activity::new()
-        .name("Auralis")
+        .name(NAME)
         .activity_type(ActivityType::Listening)
         .status_display_type(match presence.status {
             StatusText::Name => StatusDisplayType::Name,
@@ -74,9 +77,14 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         .details(title.as_str())
         .state(artist.as_str())
         .assets(assets);
-    if let Some(url) = &presence.url {
-        activity = activity.details_url(url.as_str());
+    // Discord shows these to other people only, never to you, and not on mobile.
+    let mut buttons = Vec::new();
+    if let Some(url) = presence.url.as_deref().filter(|url| url.len() <= 512) {
+        activity = activity.details_url(url);
+        buttons.push(Button::new("Listen on SoundCloud", url));
     }
+    buttons.push(Button::new("Get Auralis", REPO));
+    activity = activity.buttons(buttons);
     if let Some(start) = presence.start_ms {
         let mut stamps = Timestamps::new().start(start);
         if let Some(end) = presence.end_ms {
