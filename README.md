@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/appicons/1.png" width="200" alt="SoundCloud ℮">
   <h1>SoundCloud ℮</h1>
-  <p><b>A native SoundCloud desktop client for Windows and macOS, written in Rust with GPUI.</b></p>
+  <p><b>A native SoundCloud desktop client for Windows written in Rust with GPUI.</b></p>
 </div>
 
 ## ⚡ Quick start
