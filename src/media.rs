@@ -48,7 +48,7 @@ mod imp {
         pub fn new(hwnd: isize) -> Option<Self> {
             let mut controls = MediaControls::new(PlatformConfig {
                 dbus_name: "soundcloud",
-                display_name: "SoundCloud",
+                display_name: "Auralis",
                 hwnd: Some(hwnd as *mut std::ffi::c_void),
             })
             .ok()?;

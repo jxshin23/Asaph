@@ -5512,8 +5512,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "soundcloud"
-version = "2.4.0"
+name = "auralis"
+version = "2.4.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

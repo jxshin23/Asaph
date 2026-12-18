@@ -64,7 +64,7 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         assets = assets.large_url(url.as_str());
     }
     let mut activity = Activity::new()
-        .name("SoundCloud")
+        .name("Auralis")
         .activity_type(ActivityType::Listening)
         .status_display_type(match presence.status {
             StatusText::Name => StatusDisplayType::Name,

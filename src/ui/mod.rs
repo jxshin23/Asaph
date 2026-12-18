@@ -3558,7 +3558,7 @@ impl Root {
             .and_then(|now| now.queue.get(now.index))
             .map(|track| crate::media::Info {
                 key: track.id.clone(),
-                title: if hide { "SoundCloud".to_owned() } else { track.title.clone() },
+                title: if hide { "Auralis".to_owned() } else { track.title.clone() },
                 artist: if hide { String::new() } else { track.subtitle.clone() },
                 artwork: if hide { None } else { track.artwork.clone() },
                 duration_ms: if self.status.duration_ms > 0 {

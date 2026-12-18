@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="assets/appicons/1.png" width="200" alt="SoundCloud ℮">
-  <h1>SoundCloud ℮</h1>
+  <img src="assets/appicons/1.png" width="200" alt="Auralis">
+  <h1>Auralis</h1>
   <p><b>A native SoundCloud desktop client for Windows and macOS, written in Rust with GPUI.</b></p>
 </div>
 
@@ -9,7 +9,7 @@
 Download the latest release from the [Releases](../../releases) page.
 
 - **Windows**: run the installer.
-- **macOS**: open the `.dmg` and drag SoundCloud into Applications. The app isn't notarized, so macOS blocks the first launch: open System Settings → Privacy & Security and choose **Open Anyway**. If that option doesn't appear, run `xattr -dr com.apple.quarantine /Applications/SoundCloud.app` once.
+- **macOS**: open the `.dmg` and drag Auralis into Applications. The app isn't notarized, so macOS blocks the first launch: open System Settings → Privacy & Security and choose **Open Anyway**. If that option doesn't appear, run `xattr -dr com.apple.quarantine /Applications/SoundCloud.app` once.
 
 ## ✨ Features
 
@@ -30,8 +30,8 @@ Download the latest release from the [Releases](../../releases) page.
 You need [Rust](https://rustup.rs) (stable) and, on Windows, the MSVC build tools. On macOS the Xcode Command Line Tools are enough (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/aowshie/soundcloud-awe.git
-cd soundcloud-awe
+git clone https://github.com/jxshin23/Auralis.git
+cd Auralis
 cargo run --release
 ```
 
@@ -45,7 +45,7 @@ The app keeps a local snapshot of your profile, feed and library for startup and
 
 To build the Windows installer locally, install [NSIS](https://nsis.sourceforge.io) and run `release/release.ps1`. It signs the installer with the Tauri signer, so set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first.
 
-To build `SoundCloud.app` and a disk image on macOS, run `release/macos.sh`, or `release/macos.sh --universal` for one app that runs on Apple silicon and Intel. Both land in `release/out`. The app is signed ad hoc; set `MACOS_SIGNING_IDENTITY` to a Developer ID identity to sign it for sharing.
+To build `Auralis.app` and a disk image on macOS, run `release/macos.sh`, or `release/macos.sh --universal` for one app that runs on Apple silicon and Intel. Both land in `release/out`. The app is signed ad hoc; set `MACOS_SIGNING_IDENTITY` to a Developer ID identity to sign it for sharing.
 
 For a public update, raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The workflow builds, signs and attaches the installer and `latest.json`, then attaches a universal macOS disk image, signed with the same key, and adds it to `latest.json`. Keep using the original signing key so existing installations can verify the update.
 
@@ -74,4 +74,4 @@ Issues and pull requests are welcome. Please keep changes small and focused, and
 
 [MIT](LICENSE). The crates in `gpui/` are under [Apache-2.0](gpui/LICENSE-APACHE).
 
-SoundCloud ℮ is an unofficial client and is not affiliated with, endorsed by, or connected to SoundCloud.
+Auralis is an unofficial client and is not affiliated with, endorsed by, or connected to SoundCloud.

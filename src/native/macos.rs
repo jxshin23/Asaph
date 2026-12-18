@@ -193,10 +193,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
     cx.set_menus([
-        Menu::new("SoundCloud").items([
-            MenuItem::action("Hide SoundCloud", Hide),
+        Menu::new("Auralis").items([
+            MenuItem::action("Hide Auralis", Hide),
             MenuItem::separator(),
-            MenuItem::action("Quit SoundCloud", Quit),
+            MenuItem::action("Quit Auralis", Quit),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),

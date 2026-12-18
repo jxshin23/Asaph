@@ -64,7 +64,7 @@ fn state(track: u64, position_ms: u64, volume: f32) -> String {
 impl Widget {
     pub fn open(track: u64, position_ms: u64, volume: f32) -> Self {
         let spec = Spec {
-            title: "SoundCloud".into(),
+            title: "Auralis".into(),
             content: Content::Script {
                 url: PAGE,
                 script: SCRIPT.replace("__STATE__", &state(track, position_ms, volume)),

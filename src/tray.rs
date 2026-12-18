@@ -44,7 +44,7 @@ impl Tray {
     pub fn new(settings: &Settings) -> Option<Self> {
         let (menu, streamer) = menu(settings);
         let mut builder = TrayIconBuilder::new()
-            .with_tooltip("SoundCloud")
+            .with_tooltip("Auralis")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false);
         if let Some(icon) = image(settings) {

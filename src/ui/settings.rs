@@ -899,7 +899,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         .size(px(16.))
                         .text_color(theme::icon_hover()),
                 )
-                .child(format!("SoundCloud \u{212e} {}", crate::update::current())),
+                .child(format!("Auralis {}", crate::update::current())),
         )
         .child(
             div()
@@ -1111,7 +1111,7 @@ fn preview(root: &Root) -> AnyElement {
             .into_any_element();
     };
     let status_line = match presence.status {
-        StatusText::Name => "SoundCloud".to_owned(),
+        StatusText::Name => "Auralis".to_owned(),
         StatusText::State => presence.state.clone(),
         StatusText::Details => presence.details.clone(),
     };
@@ -1251,7 +1251,7 @@ fn preview(root: &Root) -> AnyElement {
                 .text_size(px(13.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{} SoundCloud", tr("Listening to", "Слушает"))),
+                .child(format!("{} Auralis", tr("Listening to", "Слушает"))),
         )
         .child(
             div()

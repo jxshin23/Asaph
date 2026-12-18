@@ -3,7 +3,7 @@ ManifestDPIAware true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
-!define PRODUCT "SoundCloud"
+!define PRODUCT "Auralis"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.scawe.desktop"
 
 Name "${PRODUCT}"
@@ -64,15 +64,19 @@ FunctionEnd
 
 Section "Install"
   nsExec::Exec 'taskkill /F /IM SoundCloud.exe'
+  nsExec::Exec 'taskkill /F /IM Auralis.exe'
   Sleep 800
   SetOutPath "$INSTDIR"
+  ; Clean up the pre-rename app so updating from SoundCloud 2.4.0 leaves no second copy.
+  Delete "$INSTDIR\SoundCloud.exe"
+  Delete "$SMPROGRAMS\SoundCloud.lnk"
   RMDir /r "$INSTDIR\resources"
   Delete "$INSTDIR\WebView2Loader.dll"
-  File "/oname=SoundCloud.exe" "${BINARY}"
+  File "/oname=Auralis.exe" "${BINARY}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\SoundCloud.exe"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\Auralis.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCT}"
-  WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\SoundCloud.exe"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\Auralis.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "aowshie"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
@@ -80,12 +84,12 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
-  Exec '"$INSTDIR\SoundCloud.exe"'
+  Exec '"$INSTDIR\Auralis.exe"'
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'taskkill /F /IM SoundCloud.exe'
-  Delete "$INSTDIR\SoundCloud.exe"
+  nsExec::Exec 'taskkill /F /IM Auralis.exe'
+  Delete "$INSTDIR\Auralis.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"

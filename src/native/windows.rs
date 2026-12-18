@@ -85,7 +85,7 @@ pub fn warn(en: &str, ru: &str) {
     let text = windows::core::HSTRING::from(if crate::settings::russian() { ru } else { en });
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
-        let _ = MessageBoxW(None, &text, windows::core::w!("SoundCloud"), MB_ICONWARNING);
+        let _ = MessageBoxW(None, &text, windows::core::w!("Auralis"), MB_ICONWARNING);
     }
 }
 
