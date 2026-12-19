@@ -9,49 +9,110 @@ use crate::theme;
 
 pub const WIDTH: f32 = 320.;
 const STICK_TOP: f32 = 72.;
-const STICK_BOTTOM: f32 = 112.;
 
-pub type Sticky =
-    std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, (f32, f32)>>>;
-
+/// Keeps a column pinned beside a scrolling page.
+///
+/// The pinning offset is applied while the page is being prepainted, from the very same
+/// pixel-snapped scroll offset the page applies to its own content. It used to be a fractional
+/// `top` inside the layout, which taffy rounds on its own while the scroll offset is rounded
+/// separately; the two rounded differently from frame to frame and the column shook by a pixel or
+/// two while scrolling. Done here, the column moves in lockstep with the list beside it, and
+/// because the offset is no longer part of the layout the page needs no second pass to settle.
 pub fn sticky(
-    id: &'static str,
+    _id: &'static str,
     scroll: &gpui::ScrollHandle,
     element: impl IntoElement,
-    root: &Root,
-    cx: &mut Context<Root>,
+    _root: &Root,
+    _cx: &mut Context<Root>,
 ) -> gpui::AnyElement {
-    let scrolled = -f32::from(scroll.offset().y);
-    let view = root.viewport_h;
-    let content = f32::from(scroll.max_offset().y).max(0.) + view;
-    let measured = root.sticky.borrow().get(id).copied();
-    let shift = measured.map_or(0., |(top, height)| {
-        let limit = (content - STICK_BOTTOM - top - height).max(0.);
-        (scrolled + STICK_TOP - top).clamp(0., limit)
-    });
-    let handle = scroll.clone();
-    let store = root.sticky.clone();
-    let entity = cx.entity_id();
     div()
         .flex_none()
-        .on_children_prepainted(move |children, _, cx| {
-            let Some(bounds) = children.first() else {
-                return;
-            };
-            let top = f32::from(bounds.origin.y) - f32::from(handle.offset().y) - shift;
-            let height = f32::from(bounds.size.height);
-            let mut map = store.borrow_mut();
-            let same = map
-                .get(id)
-                .is_some_and(|old| (old.0 - top).abs() < 0.5 && (old.1 - height).abs() < 0.5);
-            if !same {
-                map.insert(id, (top, height));
-                cx.notify(entity);
-            }
+        .child(Pin {
+            scroll: scroll.clone(),
+            child: div().child(element).into_any_element(),
         })
-        .child(div().relative().top(px(shift)).child(element))
         .into_any_element()
 }
+
+struct Pin {
+    scroll: gpui::ScrollHandle,
+    child: gpui::AnyElement,
+}
+
+impl gpui::Element for Pin {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let view = f32::from(window.viewport_size().height);
+        // The offset the page has just applied to everything inside it.
+        let scrolled = -f32::from(window.pixel_snap(self.scroll.offset().y));
+        let page = f32::from(self.scroll.bounds().origin.y);
+        let height = f32::from(bounds.size.height);
+        // Where the column starts in the page, whatever the scroll position.
+        let top = f32::from(bounds.origin.y) - page + scrolled;
+        let content = f32::from(self.scroll.max_offset().y).max(0.) + view;
+        let foot = theme::page_bottom();
+        // Where the page's content ends: the column never goes past it.
+        let limit = (content - foot - top - height).max(0.);
+        // A column that fits on screen stays pinned under the top bar. A taller one scrolls
+        // with the page until its bottom is in view and stays pinned there, so the space
+        // beside a long list is never left empty and nothing is cut off.
+        let wanted = if height > view - STICK_TOP - foot {
+            scrolled + view - foot - height - top
+        } else {
+            scrolled + STICK_TOP - top
+        };
+        let shift = window.pixel_snap(px(wanted.clamp(0., limit)));
+        // Land exactly on a device pixel: the offset the child is laid out with gets snapped
+        // again, and snapping is not the same on either side of zero.
+        let current = window.element_offset().y;
+        let adjust = shift + (window.pixel_snap(current) - current);
+        window.with_element_offset(gpui::point(px(0.), adjust), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 const ART: f32 = 48.;
 
 pub type Action = fn(&mut Root, &mut Window, &mut Context<Root>);
@@ -145,6 +206,69 @@ fn stats_line() -> gpui::Div {
         .text_size(px(13.))
         .line_height(px(18.))
         .text_color(theme::fg_3())
+}
+
+/// A playlist or album that contains the open track: cover, title and owner.
+pub fn playlist_row(
+    prefix: &str,
+    index: usize,
+    item: &Item,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::AnyElement {
+    let key = SharedString::from(format!("{prefix}-{index}"));
+    let target = root.item_page(item);
+    let art_key = SharedString::from(format!("{prefix}-art-{index}"));
+    let hover = root.fades.value(&art_key);
+    div()
+        .id(key)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            root.fades
+                .pressable(div().id(art_key.clone()), &art_key)
+                .flex_none()
+                .cursor_pointer()
+                .opacity(1. - 0.15 * hover)
+                .on_hover(root.fades.hover(art_key))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(page) = target {
+                        this.open(page, cx);
+                    }
+                }))
+                .child(artwork(root.image(item.artwork.as_ref(), ART), ART, 8.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(link_text(
+                    format!("{prefix}-owner-{index}"),
+                    item.subtitle.clone(),
+                    item.user_id.map(Page::User),
+                    13.,
+                    18.,
+                    theme::fg_2(),
+                    false,
+                    root,
+                    cx,
+                ))
+                .child(link_text(
+                    format!("{prefix}-title-{index}"),
+                    item.title.clone(),
+                    target,
+                    14.,
+                    20.,
+                    theme::fg(),
+                    true,
+                    root,
+                    cx,
+                )),
+        )
+        .into_any_element()
 }
 
 pub fn track_row(

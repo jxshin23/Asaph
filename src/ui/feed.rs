@@ -423,7 +423,7 @@ pub fn card(
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::fg_2())
+                                .text_color(gpui::rgb(theme::ORANGE))
                                 .child(format!("# {}", track.genre)),
                         )
                     }),
@@ -907,7 +907,37 @@ pub fn comment_field(
             .on_action(
                 cx.listener(|this, _: &input::Cancel, window, cx| this.cancel_comment(window, cx)),
             )
-            .child(comment.input.clone())
+            .child(div().flex().flex_1().min_w_0().child(comment.input.clone()))
+            .when(reply.is_some(), |el| {
+                let send = SharedString::from(format!("comment-send-{track}"));
+                let ready = !comment.sending && !comment.input.read(cx).text().trim().is_empty();
+                el.child(
+                    root.fades
+                        .pressable(div().id(send.clone()), &send)
+                        .flex_none()
+                        .size(px(height - 8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .opacity(root.fades.dim(&send))
+                        .on_hover(root.fades.hover(send.clone()))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.submit_comment(window, cx)
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/send.svg")
+                                .size(px(18.))
+                                .text_color(if ready {
+                                    theme::mix(theme::fg_2(), theme::fg(), root.fades.value(&send))
+                                } else {
+                                    theme::fg_3()
+                                }),
+                        ),
+                )
+            })
         })
         .when(!active, |el| {
             el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1005,7 +1035,11 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                                         "icons/heart.svg"
                                     })
                                     .size(px(12.))
-                                    .text_color(color),
+                                    .text_color(if liked {
+                                        gpui::rgb(theme::ORANGE)
+                                    } else {
+                                        color
+                                    }),
                             )
                             .children(likes.map(compact)),
                     )
@@ -1065,8 +1099,12 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .children(stat("icons/play.svg", track.plays, theme::fg_3()))
-                .children(stat("icons/comment.svg", track.comments, theme::fg_3())),
+                .children(stat("icons/play.svg", track.plays, gpui::rgb(theme::ORANGE)))
+                .children(stat(
+                    "icons/comment.svg",
+                    track.comments,
+                    gpui::rgb(theme::ORANGE),
+                )),
         )
 }
 

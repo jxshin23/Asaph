@@ -20,6 +20,7 @@ icons!(
     "image",
     "copy",
     "close",
+    "send",
     "home",
     "update",
     "feed",

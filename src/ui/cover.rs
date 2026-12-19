@@ -156,7 +156,7 @@ pub fn quick_actions(
                         } else {
                             "icons/heart.svg"
                         },
-                        liked.then(theme::fg),
+                        liked.then(|| gpui::rgb(theme::ORANGE)),
                         None,
                         root,
                     )

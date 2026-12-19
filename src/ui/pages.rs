@@ -1,4 +1,4 @@
-use gpui::{ClickEvent, Context, FontWeight, SharedString, div, prelude::*, px, svg};
+use gpui::{ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px, svg};
 
 use super::feed::{self, compact, link_text};
 use super::peek::Peekable;
@@ -73,13 +73,46 @@ fn paragraph(text: &str) -> impl IntoElement {
         .gap(px(4.))
         .text_size(px(14.))
         .line_height(px(20.))
-        .text_color(theme::fg_2())
+        .text_color(theme::fg())
         .children(
             text.lines()
                 .filter(|line| !line.trim().is_empty())
                 .take(40)
-                .map(|line| div().child(line.to_owned())),
+                .map(|line| div().child(tagged(line))),
         )
+}
+
+/// One line of a description with its `#tags` and `@mentions` in SoundCloud orange.
+fn tagged(line: &str) -> gpui::StyledText {
+    let mut marks = Vec::new();
+    let mut before: Option<char> = None;
+    let mut chars = line.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        let opens = before.is_none_or(|prev| prev.is_whitespace() || "([{\"'".contains(prev));
+        before = Some(c);
+        if !(opens && (c == '#' || c == '@')) {
+            continue;
+        }
+        let mut end = start + c.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_' || next == '-') {
+                break;
+            }
+            end = at + next.len_utf8();
+            before = Some(next);
+            chars.next();
+        }
+        if end > start + c.len_utf8() {
+            marks.push((
+                start..end,
+                gpui::HighlightStyle {
+                    color: Some(gpui::rgb(theme::ORANGE).into()),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    gpui::StyledText::new(SharedString::from(line.to_owned())).with_highlights(marks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -302,7 +335,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 })
                 .size(px(16.))
                 .text_color(if liked {
-                    theme::icon_hover()
+                    gpui::rgb(theme::ORANGE)
                 } else {
                     theme::fg_2()
                 }),
@@ -541,7 +574,24 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 })),
         );
     }
-    let related = view.map(|view| view.related.as_slice()).unwrap_or_default();
+    // Like SoundCloud: three related tracks and playlists to start with, "See all" for the rest.
+    const PREVIEW: usize = 3;
+    let related_all = view.is_some_and(|view| view.related_all);
+    let related_full = view.map(|view| view.related.as_slice()).unwrap_or_default();
+    let related = if related_all {
+        related_full
+    } else {
+        &related_full[..related_full.len().min(PREVIEW)]
+    };
+    let playlists_all = view.is_some_and(|view| view.playlists_all);
+    let playlists_full = view
+        .map(|view| view.in_playlists.as_slice())
+        .unwrap_or_default();
+    let playlists = if playlists_all {
+        playlists_full
+    } else {
+        &playlists_full[..playlists_full.len().min(PREVIEW)]
+    };
     let likers = view
         .and_then(|view| {
             view.likers
@@ -549,21 +599,93 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .find(|person| root.library.followings.contains(&person.id))
         })
         .map(|first| likers_line(first, item.likes.unwrap_or(1), track_id, root, cx));
-    let side = (!related.is_empty() || likers.is_some()).then(|| {
-        div()
-            .flex_none()
-            .w(px(SIDE))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .children(likers)
-            .when(!related.is_empty(), |el| {
-                el.child(section(crate::i18n::tr("Related tracks")))
-            })
-            .children(related.iter().enumerate().map(|(index, item)| {
-                side::track_row("related", List::Related, index, item, false, root, cx)
-            }))
-    });
+    let artist_card = view
+        .and_then(|view| view.artist.as_ref())
+        .map(|artist| artist_card(artist, root, cx));
+    let stat_tiles = stat_tiles(item.plays, item.likes, detail.reposts);
+    let fans_card = view
+        .filter(|view| !view.fans.is_empty() || !view.first_fans.is_empty())
+        .map(|view| {
+            // Show "First" on its own when nobody is on the "Top" list.
+            let first = view.fans_first || view.fans.is_empty();
+            let list = if first { &view.first_fans } else { &view.fans };
+            fans_card(list, first, root, cx)
+        });
+    // Same order as SoundCloud: the numbers, who liked it, the fans, then related tracks.
+    let side =
+        (!related.is_empty()
+            || !playlists.is_empty()
+            || likers.is_some()
+            || artist_card.is_some()
+            || fans_card.is_some())
+            .then(|| {
+                div()
+                    .flex_none()
+                    .w(px(SIDE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .children(artist_card)
+                    .child(stat_tiles)
+                    .children(likers)
+                    .children(fans_card)
+                    .when(!related.is_empty(), |el| {
+                        el.child(side::header(
+                            "related-title",
+                            crate::i18n::tr("Related tracks").to_uppercase(),
+                            if related_full.len() > PREVIEW {
+                                if related_all {
+                                    crate::i18n::tr("Show less")
+                                } else {
+                                    crate::i18n::tr("See all")
+                                }
+                            } else {
+                                ""
+                            },
+                            (related_full.len() > PREVIEW).then_some(
+                                (|this: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                                    if let Some(view) = this.track_view.as_mut() {
+                                        view.related_all = !view.related_all;
+                                    }
+                                    cx.notify();
+                                }) as side::Action,
+                            ),
+                            root,
+                            cx,
+                        ))
+                    })
+                    .children(related.iter().enumerate().map(|(index, item)| {
+                        side::track_row("related", List::Related, index, item, false, root, cx)
+                    }))
+                    .when(!playlists.is_empty(), |el| {
+                        el.child(div().h(px(4.))).child(side::header(
+                            "playlists-title",
+                            crate::i18n::tr("In playlists").to_uppercase(),
+                            if playlists_full.len() > PREVIEW {
+                                if playlists_all {
+                                    crate::i18n::tr("Show less")
+                                } else {
+                                    crate::i18n::tr("See all")
+                                }
+                            } else {
+                                ""
+                            },
+                            (playlists_full.len() > PREVIEW).then_some(
+                                (|this: &mut Root, _: &mut Window, cx: &mut Context<Root>| {
+                                    if let Some(view) = this.track_view.as_mut() {
+                                        view.playlists_all = !view.playlists_all;
+                                    }
+                                    cx.notify();
+                                }) as side::Action,
+                            ),
+                            root,
+                            cx,
+                        ))
+                    })
+                    .children(playlists.iter().enumerate().map(|(index, item)| {
+                        side::playlist_row("in-playlist", index, item, root, cx)
+                    }))
+            });
     body.child(hero).child(
         div()
             .flex()
@@ -753,6 +875,403 @@ fn wave_bubble(
     )
     .with_priority(3)
     .into_any_element()
+}
+
+fn artist_card(artist: &Profile, root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
+    let id = artist.id;
+    let own = root.library.user_id == Some(id);
+    let key = SharedString::from("track-artist-avatar");
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(16.))
+        .rounded(px(12.))
+        .bg(theme::glass())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    root.fades
+                        .pressable(div().id(key.clone()), &key)
+                        .flex_none()
+                        .size(px(56.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .bg(theme::card())
+                        .opacity(root.fades.dim(&key))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open(Page::User(id), cx)
+                        }))
+                        .child(artwork(root.image(artist.avatar.as_ref(), 56.), 56., 28.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(link_text(
+                            "track-artist-name".into(),
+                            artist.name.clone(),
+                            Some(Page::User(id)),
+                            15.,
+                            20.,
+                            theme::fg(),
+                            true,
+                            root,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .text_size(px(13.))
+                                .line_height(px(16.))
+                                .text_color(theme::fg_3())
+                                .children(artist.followers.map(|count| {
+                                    format!(
+                                        "{} {}",
+                                        compact(count),
+                                        crate::i18n::noun(count, crate::i18n::tr("followers"))
+                                    )
+                                }))
+                                .children(artist.tracks.map(|count| {
+                                    format!("{} {}", compact(count), crate::i18n::tr("tracks"))
+                                })),
+                        ),
+                ),
+        )
+        .when(!own && root.library.user_id.is_some(), |el| {
+            let message_key = SharedString::from("track-artist-message");
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(side::follow_button(
+                        "track-artist-follow".into(),
+                        id,
+                        "Follow",
+                        root,
+                        cx,
+                    ))
+                    .child(
+                        root.fades
+                            .pressable(div().id(message_key.clone()), &message_key)
+                            .flex_none()
+                            .h(px(32.))
+                            .px(px(14.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::fg())
+                            .bg(theme::mix(
+                                theme::glass(),
+                                theme::glass_hover(),
+                                root.fades.value(&message_key),
+                            ))
+                            .opacity(root.fades.dim(&message_key))
+                            .on_hover(root.fades.hover(message_key))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open(Page::Messages(id), cx)
+                            }))
+                            .child(crate::i18n::tr("Message")),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+/// The three big numbers under the artist card: plays, likes and reposts.
+fn stat_tiles(plays: Option<u64>, likes: Option<u64>, reposts: Option<u64>) -> gpui::AnyElement {
+    let tile = |value: Option<u64>, label: &'static str| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .py(px(12.))
+            .rounded(px(12.))
+            .bg(theme::glass())
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(compact(value.unwrap_or(0))),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .text_color(theme::fg_3())
+                    .child(label),
+            )
+    };
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(tile(plays, "PLAYS"))
+        .child(tile(likes, "LIKES"))
+        .child(tile(reposts, "REPOSTS"))
+        .into_any_element()
+}
+
+/// SoundCloud's "Fans" module: a Top / First switch over up to five people with their play counts.
+fn fans_card(
+    fans: &[crate::api::Fan],
+    first: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::AnyElement {
+    let tab = |key: &'static str, label: &'static str, show_first: bool, cx: &mut Context<Root>| {
+        let active = show_first == first;
+        let id = SharedString::from(key);
+        root.fades
+            .pressable(div().id(id.clone()), &id)
+            .flex_none()
+            .pb(px(8.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .line_height(px(16.))
+            .font_weight(FontWeight::BOLD)
+            .border_b_2()
+            .border_color(if active {
+                theme::fg()
+            } else {
+                theme::fade(theme::fg(), 0.)
+            })
+            .text_color(if active { theme::fg() } else { theme::fg_3() })
+            .opacity(root.fades.dim(&id))
+            .on_hover(root.fades.hover(id))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(view) = this.track_view.as_mut() {
+                    view.fans_first = show_first;
+                    cx.notify();
+                }
+            }))
+            .child(label)
+    };
+    let me = root.library.user_id;
+    let listed = me.is_some_and(|me| fans.iter().any(|fan| fan.profile.id == me));
+    let caption = if first {
+        crate::i18n::tr("Fans who played this track first")
+    } else {
+        crate::i18n::tr("Fans who have played this track the most")
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .pb(px(12.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::fg_2())
+                        .child(crate::i18n::tr("Fans").to_uppercase()),
+                )
+                .child({
+                    let info = "fans-info";
+                    let shown = root.fades.value(info);
+                    div()
+                        .id(info)
+                        .relative()
+                        .flex_none()
+                        .size(px(14.))
+                        .on_hover(root.fades.hover(info))
+                        .child(
+                            div()
+                                .size(px(14.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme::fg_3())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(9.))
+                                .line_height(px(10.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::fg_3())
+                                .child("i"),
+                        )
+                        .when(shown > 0.01, |el| {
+                            el.child(
+                                gpui::deferred(
+                                    div()
+                                        .absolute()
+                                        .top(px(22.))
+                                        .left(px(-56.))
+                                        .w(px(300.))
+                                        .p(px(12.))
+                                        .rounded(px(8.))
+                                        .bg(theme::solid(theme::card()))
+                                        .border_1()
+                                        .border_color(theme::stroke())
+                                        .opacity(shown)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.))
+                                        .text_size(px(13.))
+                                        .line_height(px(18.))
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(theme::fg())
+                                        .child(crate::i18n::tr(
+                                            "To qualify, you must follow the artist, like the track and have a profile image.",
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_color(theme::fg_3())
+                                                .child(crate::i18n::tr("Data updates every 24 hours.")),
+                                        ),
+                                )
+                                .with_priority(1),
+                            )
+                        })
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(20.))
+                .border_b_1()
+                .border_color(theme::stroke())
+                .child(tab("fans-top", crate::i18n::tr("Top"), false, cx))
+                .child(tab("fans-first", crate::i18n::tr("First"), true, cx)),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(theme::fg_3())
+                .child(format!("{}:", caption.to_uppercase())),
+        )
+        .children(fans.iter().enumerate().map(|(index, fan)| {
+            let id = fan.profile.id;
+            let key = SharedString::from(format!("track-fan-{index}"));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(36.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(14.))
+                        .text_size(px(13.))
+                        .text_color(theme::fg_2())
+                        .child((index + 1).to_string()),
+                )
+                .child(
+                    root.fades
+                        .pressable(div().id(key.clone()), &key)
+                        .flex_none()
+                        .size(px(24.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .bg(theme::card())
+                        .opacity(root.fades.dim(&key))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open(Page::User(id), cx)
+                        }))
+                        .child(artwork(
+                            root.image(fan.profile.avatar.as_ref(), 24.),
+                            24.,
+                            12.,
+                        )),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(link_text(
+                    format!("track-fan-name-{index}"),
+                    fan.profile.name.clone(),
+                    Some(Page::User(id)),
+                    13.,
+                    20.,
+                    theme::fg(),
+                    true,
+                    root,
+                    cx,
+                )))
+                .when(fan.plays > 0, |el| {
+                    el.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(13.))
+                            .line_height(px(16.))
+                            .text_color(theme::fg_3())
+                            .child(format!(
+                                "{} {}",
+                                compact(fan.plays),
+                                crate::i18n::noun(fan.plays, crate::i18n::tr("plays"))
+                            )),
+                    )
+                })
+        }))
+        // Someone who is signed in but not on the Top list gets SoundCloud's nudge to climb it.
+        .when(!first && me.is_some() && !listed, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(44.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(14.))
+                            .text_size(px(13.))
+                            .text_color(theme::fg_3())
+                            .child((fans.len() + 1).to_string()),
+                    )
+                    .child(div().flex_none().opacity(0.5).child(artwork(
+                        root.image(root.library.avatar.as_ref(), 24.),
+                        24.,
+                        12.,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(crate::i18n::tr("Climb the leaderboard")),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(theme::fg_3())
+                                    .child(crate::i18n::tr("Keep playing and check back tomorrow")),
+                            ),
+                    ),
+            )
+        })
+        .into_any_element()
 }
 
 fn likers_line(
@@ -1038,10 +1557,11 @@ fn comment_row(
                                 .opacity(root.fades.dim(&at_key))
                                 .text_size(px(13.))
                                 .line_height(px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme::mix(
-                                    theme::fg_2(),
+                                    theme::accent(),
                                     theme::fg(),
-                                    root.fades.value(&at_key),
+                                    root.fades.value(&at_key) * 0.35,
                                 ))
                                 .on_hover(root.fades.hover(at_key))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1057,7 +1577,7 @@ fn comment_row(
                     div()
                         .text_size(px(14.))
                         .line_height(px(20.))
-                        .text_color(theme::fg_2())
+                        .text_color(theme::fg())
                         .child(comment.body.clone()),
                 )
                 .when(!comment.permalink.is_empty(), |el| {
@@ -1066,14 +1586,55 @@ fn comment_row(
                 .when(
                     root.comment.track == Some(track) && root.comment.reply == Some(comment_id),
                     |el| {
-                        el.child(div().pt(px(8.)).child(feed::comment_field(
-                            track,
-                            36.,
-                            true,
-                            Some(comment_id),
-                            root,
-                            cx,
-                        )))
+                        let close = SharedString::from(format!("comment-cancel-{comment_id}"));
+                        el.child(
+                            div()
+                                .pt(px(8.))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .on_action(cx.listener(
+                                    |this, _: &super::input::Submit, window, cx| {
+                                        this.submit_comment(window, cx)
+                                    },
+                                ))
+                                .child(div().flex_1().min_w_0().child(feed::comment_field(
+                                    track,
+                                    40.,
+                                    true,
+                                    Some(comment_id),
+                                    root,
+                                    cx,
+                                )))
+                                .child(
+                                    root.fades
+                                        .pressable(div().id(close.clone()), &close)
+                                        .flex_none()
+                                        .size(px(40.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .bg(theme::mix(
+                                            theme::glass(),
+                                            theme::glass_hover(),
+                                            root.fades.value(&close),
+                                        ))
+                                        .on_hover(root.fades.hover(close))
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.comment.input.update(cx, |input, cx| input.clear(cx));
+                                            this.cancel_comment(window, cx)
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/close.svg")
+                                                .size(px(18.))
+                                                .text_color(theme::fg()),
+                                        ),
+                                ),
+                        )
                     },
                 ),
         )
@@ -1216,6 +1777,15 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     cx,
                 )),
         )
+        .when(root.library.user_id != Some(profile.id), |el| {
+            el.child(div().flex().pt(px(4.)).child(side::follow_button(
+                "profile-follow".into(),
+                profile.id,
+                "Follow",
+                root,
+                cx,
+            )))
+        })
         .when(!links.is_empty(), |el| {
             el.child(
                 div()

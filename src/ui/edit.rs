@@ -455,6 +455,7 @@ pub struct Editor {
     error: Option<String>,
     publisher: serde_json::Map<String, Value>,
     restrictions: Vec<Value>,
+    extras: serde_json::Map<String, Value>,
     duration_ms: u64,
     waveform: Option<String>,
     prefix: String,
@@ -565,6 +566,7 @@ impl Root {
             error: None,
             publisher: serde_json::Map::new(),
             restrictions: Vec::new(),
+            extras: serde_json::Map::new(),
             duration_ms: 0,
             waveform: None,
             prefix: String::new(),
@@ -722,6 +724,25 @@ impl Root {
             .cloned()
             .unwrap_or_default();
         editor.restrictions = raw["restrictions"].as_array().cloned().unwrap_or_default();
+        // Settings SoundCloud's own editor always sends back but this one has no field for.
+        editor.extras = [
+            ("commentable", Value::Bool(true)),
+            ("reveal_comments", Value::Bool(true)),
+            ("reveal_stats", Value::Bool(true)),
+            ("geo_blockings", Value::Array(Vec::new())),
+            ("rightsholders", Value::Array(Vec::new())),
+            ("scheduled_public_date", Value::Null),
+            ("scheduled_timezone", Value::Null),
+        ]
+        .into_iter()
+        .map(|(key, default)| {
+            let value = match raw.get(key) {
+                Some(found) if !found.is_null() || default.is_null() => found.clone(),
+                _ => default,
+            };
+            (key.to_owned(), value)
+        })
+        .collect();
         editor.duration_ms = raw["duration"].as_u64().unwrap_or(0);
         editor.prefix = raw["user"]["permalink"]
             .as_str()
@@ -852,6 +873,7 @@ impl Root {
         }
         let specs = editor.specs();
         let mut fields = serde_json::Map::new();
+        let mut changed_any = false;
         let mut valid = true;
         let mut invalid: Option<&'static str> = None;
         for (index, spec) in specs.iter().enumerate() {
@@ -871,10 +893,23 @@ impl Root {
                 Value::String(text) => Value::String(text.replace(BREAK, "\n")),
                 other => other.clone(),
             };
-            if value == before {
-                continue;
+            let publisher_field = spec.key.starts_with("publisher_metadata.");
+            let unchanged = value == before;
+            changed_any |= !unchanged;
+            if unchanged {
+                let empty = matches!(&value, Value::String(text) if text.is_empty());
+                // A playlist only sends what changed. A track is sent whole, like SoundCloud's
+                // own editor does, except for empty optional fields it leaves out.
+                let skip = editor.playlist
+                    || (empty
+                        && matches!(spec.key, "purchase_url" | "caption" | "release_date"))
+                    || (publisher_field && empty && spec.key != "publisher_metadata.isrc")
+                    || spec.key == "publisher_metadata.contains_music";
+                if skip {
+                    continue;
+                }
             }
-            if let Value::String(text) = &value {
+            if let (false, Value::String(text)) = (unchanged, &value) {
                 let ok = match spec.kind {
                     Kind::Date => valid_date(text),
                     _ if spec.key == "permalink" => valid_permalink(text),
@@ -914,9 +949,15 @@ impl Root {
             };
             match spec.key.split_once('.') {
                 Some((parent, child)) => {
+                    // Only SoundCloud's editable metadata keys go back, never the read-only ones
+                    // (id, urn, ...) that came with the track. A cleared text field is null.
+                    let value = match value {
+                        Value::String(text) if text.is_empty() => Value::Null,
+                        other => other,
+                    };
                     let entry = fields
                         .entry(parent.to_owned())
-                        .or_insert_with(|| Value::Object(editor.publisher.clone()));
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
                     if let Value::Object(map) = entry {
                         map.insert(child.to_owned(), value);
                     }
@@ -925,6 +966,14 @@ impl Root {
                     fields.insert(spec.key.to_owned(), value);
                 }
             }
+        }
+        if !editor.playlist {
+            for (key, value) in &editor.extras {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            fields
+                .entry("isrc_generate".to_owned())
+                .or_insert(Value::Bool(false));
         }
         let ids: Vec<u64> = editor.tracks.iter().map(|(id, _)| *id).collect();
         if editor.playlist && ids != editor.original_tracks {
@@ -951,7 +1000,8 @@ impl Root {
             cx.notify();
             return;
         }
-        if fields.is_empty() && image.is_none() {
+        let nothing = if playlist { fields.is_empty() } else { !changed_any };
+        if nothing && image.is_none() {
             self.entity_editor = None;
             cx.notify();
             return;
@@ -994,7 +1044,7 @@ impl Root {
             ),
             _ => finish(this, ok, cx),
         };
-        if fields.is_empty() {
+        if nothing {
             upload(self, true, cx);
         } else {
             let body = Value::Object(fields);

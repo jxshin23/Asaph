@@ -222,7 +222,14 @@ pub struct TrackView {
     comments: Vec<api::CommentEntry>,
     timed: Vec<api::CommentEntry>,
     related: Vec<Item>,
+    related_all: bool,
+    in_playlists: Vec<Item>,
+    playlists_all: bool,
     likers: Vec<api::Profile>,
+    fans: Vec<api::Fan>,
+    first_fans: Vec<api::Fan>,
+    fans_first: bool,
+    artist: Option<api::Profile>,
     loading: bool,
     expanded: bool,
     sort: api::CommentSort,
@@ -441,7 +448,6 @@ pub struct Root {
     /// The feed's "Reposts" switch in the og style: whether reposted tracks are listed.
     feed_reposts: bool,
     viewport_h: f32,
-    sticky: side::Sticky,
     feed_side: bool,
     settings: crate::settings::Settings,
     applied: crate::settings::Settings,
@@ -675,7 +681,6 @@ impl Root {
             likes_grid: true,
             feed_reposts: true,
             viewport_h: 0.,
-            sticky: Default::default(),
             feed_side: false,
             settings: crate::settings::load(),
             applied: crate::settings::load(),
@@ -1185,7 +1190,14 @@ impl Root {
             comments: Vec::new(),
             timed: Vec::new(),
             related: Vec::new(),
+            related_all: false,
+            in_playlists: Vec::new(),
+            playlists_all: false,
             likers: Vec::new(),
+            fans: Vec::new(),
+            first_fans: Vec::new(),
+            fans_first: false,
+            artist: None,
             loading: true,
             expanded: false,
             sort: api::CommentSort::Newest,
@@ -1198,12 +1210,13 @@ impl Root {
         let session = self.session.clone();
         let origin = session.clone();
         cx.spawn(async move |this, cx| {
-            let (detail, comments, related, likers, comment_likes, timed) = cx
+            let (detail, comments, related, in_playlists, likers, comment_likes, timed, artist) = cx
                 .background_executor()
                 .spawn(async move {
                     std::thread::scope(|scope| {
                         let detail = scope.spawn(|| session.track(id).ok());
                         let related = scope.spawn(|| session.related(id));
+                        let in_playlists = scope.spawn(|| session.track_playlists(id));
                         let likers = scope.spawn(|| session.likers(id, 50));
                         let timed = scope.spawn(|| session.timed_comments(id));
                         let comments = session.comments(id, api::CommentSort::Newest);
@@ -1216,13 +1229,20 @@ impl Root {
                             .into_iter()
                             .collect();
                         let comment_likes = session.comment_likes(id, &ids);
+                        let detail = joined(detail);
+                        let artist = detail
+                            .as_ref()
+                            .and_then(|detail| detail.item.user_id)
+                            .and_then(|user| session.profile(user).ok());
                         (
-                            joined(detail),
+                            detail,
                             comments,
                             joined(related),
+                            joined(in_playlists),
                             joined(likers),
                             comment_likes,
                             timed,
+                            artist,
                         )
                     })
                 })
@@ -1240,10 +1260,11 @@ impl Root {
                 };
                 let mut images: Vec<String> = Vec::new();
                 let mut waves: Vec<String> = Vec::new();
-                for item in detail.iter().map(|detail| &detail.item).chain(&related) {
+                for item in detail.iter().map(|detail| &detail.item).chain(&related).chain(&in_playlists) {
                     images.extend(item.artwork.clone());
                     waves.extend(item.waveform.clone());
                 }
+                images.extend(artist.iter().filter_map(|artist| artist.avatar.clone()));
                 images.extend(
                     comments
                         .iter()
@@ -1253,11 +1274,20 @@ impl Root {
                 let hero = detail
                     .as_ref()
                     .and_then(|detail| detail.item.artwork.clone());
+                // The Fans block comes from a big web page, so it loads on its own after the
+                // track is already on screen instead of holding the whole page back. A quiet
+                // refresh keeps the fans it already has (SoundCloud updates them once a day).
+                let fans_link = detail
+                    .as_ref()
+                    .and_then(|detail| detail.item.permalink.clone())
+                    .filter(|_| !quiet || (view.fans.is_empty() && view.first_fans.is_empty()));
                 view.detail = detail;
                 view.comments = comments;
                 view.timed = timed;
                 view.related = related;
+                view.in_playlists = in_playlists;
                 view.likers = likers;
+                view.artist = artist;
                 view.comment_likes = comment_likes;
                 view.loading = false;
                 this.request_images(images, cx);
@@ -1265,6 +1295,41 @@ impl Root {
                 if let Some(url) = hero {
                     this.request_hero(url, cx);
                 }
+                if let Some(link) = fans_link {
+                    this.load_fans(id, link, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Loads the Fans block of a track in the background and adds it to the open track page
+    /// when it arrives (nothing happens if the person has moved on to another track).
+    fn load_fans(&mut self, id: u64, link: String, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let (fans, first_fans) = cx
+                .background_executor()
+                .spawn(async move { session.fan_lists(&link, 5) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(view) = this.track_view.as_mut().filter(|view| view.id == id) else {
+                    return;
+                };
+                let images: Vec<String> = fans
+                    .iter()
+                    .chain(&first_fans)
+                    .filter_map(|fan| fan.profile.avatar.clone())
+                    .collect();
+                view.fans = fans;
+                view.first_fans = first_fans;
+                this.request_images(images, cx);
                 cx.notify();
             })
             .ok();
@@ -1399,7 +1464,7 @@ impl Root {
         }
         self.comment.reply = Some(comment);
         self.comment.reply_at = Some(at);
-        let text = format!("@{permalink} ");
+        let text = format!("@{permalink}: ");
         self.comment
             .input
             .update(cx, |input, cx| input.set_text(&text, cx));

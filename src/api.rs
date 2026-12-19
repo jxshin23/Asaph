@@ -179,6 +179,13 @@ pub struct Profile {
     pub country: String,
 }
 
+/// One entry of a track's "Top fans" list.
+#[derive(Clone)]
+pub struct Fan {
+    pub profile: Profile,
+    pub plays: u64,
+}
+
 #[derive(Clone, serde::Serialize, Deserialize)]
 pub enum Recent {
     Item(Item),
@@ -1203,7 +1210,20 @@ impl Session {
     }
 
     pub fn related(&self, track_id: u64) -> Vec<Item> {
-        self.items(&format!("/tracks/{track_id}/related?limit=10"))
+        self.items(&format!("/tracks/{track_id}/related?limit=30"))
+    }
+
+    /// The playlists and albums a track has been added to (SoundCloud's "In playlists" module).
+    pub fn track_playlists(&self, track_id: u64) -> Vec<Item> {
+        let mut out = self.items(&format!("/tracks/{track_id}/albums?limit=12"));
+        for item in self.items(&format!(
+            "/tracks/{track_id}/playlists_without_albums?limit=12"
+        )) {
+            if !out.iter().any(|known| known.id == item.id) {
+                out.push(item);
+            }
+        }
+        out
     }
 
     pub fn profile(&self, user_id: u64) -> Result<Profile, ApiError> {
@@ -1299,6 +1319,44 @@ impl Session {
 
     pub fn likers(&self, track_id: u64, limit: usize) -> Vec<Profile> {
         self.people(&format!("/tracks/{track_id}/likers?limit={limit}"))
+    }
+
+    /// The "Top" and "First" fans of a track, read from the track's own web page: SoundCloud
+    /// builds that module into the page and has no separate address for it. Returns empty lists
+    /// if the page can't be read or has no fans (the track page then hides the module).
+    pub fn fan_lists(&self, permalink: &str, limit: usize) -> (Vec<Fan>, Vec<Fan>) {
+        if !permalink.starts_with("https://soundcloud.com/") || permalink.len() > 512 {
+            return (Vec::new(), Vec::new());
+        }
+        // SoundCloud only puts the Fans module into the page for a signed-in visitor, so the
+        // request carries the same cookies the website itself would send.
+        let mut cookies = Vec::new();
+        if let Some(token) = self.token().filter(|token| valid_token(token)) {
+            cookies.push(format!("oauth_token={token}"));
+        }
+        if let Some(guard) = crate::token::load_cookie() {
+            cookies.push(format!("datadome={guard}"));
+        }
+        let mut request = http::agent()
+            .get(&fans_page(permalink))
+            .header("Accept", "text/html,application/xhtml+xml")
+            .header("Referer", "https://soundcloud.com/");
+        if !cookies.is_empty() {
+            request = request.header("Cookie", cookies.join("; "));
+        }
+        let text = request
+            .call()
+            .ok()
+            .and_then(|mut response| {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(http::JSON_LIMIT)
+                    .read_to_string()
+                    .ok()
+            })
+            .unwrap_or_default();
+        parse_fan_page(&text, limit)
     }
 
     pub fn followers(&self, user_id: u64, limit: usize) -> Vec<Profile> {
@@ -2435,6 +2493,122 @@ fn next_offset(href: Option<&str>) -> Option<String> {
     .map(str::to_owned)
 }
 
+/// The address of the track page that carries the Fans module. The plain track address does not
+/// hold it; SoundCloud's newer page layout, at `/n/<artist>/<track>`, does.
+fn fans_page(permalink: &str) -> String {
+    let path = permalink
+        .strip_prefix("https://soundcloud.com/")
+        .unwrap_or_default()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [artist, track] => format!("https://soundcloud.com/n/{artist}/{track}?v2_layout=true"),
+        _ => permalink.to_owned(),
+    }
+}
+
+/// Both lists of the Fans module out of a track page. They sit side by side in one block:
+/// `allTime` is the "Top" tab and `firstPeriod` the "First" tab, and the people in both are
+/// stored under the same `TopFan` type, so the tabs have to be told apart by where they are.
+fn parse_fan_page(text: &str, limit: usize) -> (Vec<Fan>, Vec<Fan>) {
+    let plain = text.replace("\\\"", "\"");
+    let text = if text.contains("\"topFans\":") { text } else { plain.as_str() };
+    let Some(start) = text.find("\"topFans\":") else {
+        return (Vec::new(), Vec::new());
+    };
+    let module = &text[start..];
+    let (top, first) = match module.find("\"firstPeriod\":") {
+        Some(at) => (&module[..at], &module[at..]),
+        None => (module, ""),
+    };
+    (
+        parse_fans(top, "TopFan", limit),
+        parse_fans(first, "TopFan", limit),
+    )
+}
+
+/// Pulls the people listed under one `__typename` (`TopFan`) out of a piece of a track page.
+fn parse_fans(text: &str, kind: &str, limit: usize) -> Vec<Fan> {
+    let marker = format!("\"__typename\":\"{kind}\"");
+    let escaped = text.replace("\\\"", "\"");
+    let text = if text.contains(&marker) { text } else { escaped.as_str() };
+    let mut seen = HashSet::new();
+    let mut fans = Vec::new();
+    let mut chunks = text.split(marker.as_str());
+    chunks.next();
+    for chunk in chunks {
+        let chunk = chunk.get(..6000).unwrap_or(chunk);
+        let Some(name) = json_string(chunk, "username") else {
+            continue;
+        };
+        let Some(id) = chunk
+            .split("\"urn\":\"soundcloud:users:")
+            .nth(1)
+            .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>())
+            .and_then(|digits| digits.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        let plays = chunk
+            .split("\"totalPlays\":")
+            .nth(1)
+            .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>())
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .unwrap_or(0);
+        let permalink = json_string(chunk, "permalinkUrl")
+            .and_then(|url| url.rsplit('/').next().map(str::to_owned))
+            .unwrap_or_default();
+        fans.push(Fan {
+            profile: Profile {
+                id,
+                name: clean(&name, 80),
+                avatar: json_string(chunk, "avatarUrl").and_then(|url| artwork_url(&url)),
+                followers: None,
+                followings: None,
+                tracks: None,
+                likes: None,
+                description: String::new(),
+                city: String::new(),
+                banner: None,
+                permalink: clean(&permalink, 80),
+                first_name: String::new(),
+                last_name: String::new(),
+                country: String::new(),
+            },
+            plays,
+        });
+        if fans.len() >= limit {
+            break;
+        }
+    }
+    fans
+}
+
+/// The first string value stored under `key` in a piece of JSON text, unescaped.
+fn json_string(chunk: &str, key: &str) -> Option<String> {
+    let pattern = format!("\"{key}\":\"");
+    let rest = &chunk[chunk.find(&pattern)? + pattern.len()..];
+    let mut end = None;
+    let mut skip = false;
+    for (index, byte) in rest.bytes().enumerate() {
+        if skip {
+            skip = false;
+        } else if byte == b'\\' {
+            skip = true;
+        } else if byte == b'"' {
+            end = Some(index);
+            break;
+        }
+    }
+    let raw = &rest[..end?];
+    serde_json::from_str::<String>(&format!("\"{raw}\"")).ok()
+}
+
 fn profile(raw: RawProfile) -> Option<Profile> {
     Some(Profile {
         id: raw.id?,
@@ -2618,6 +2792,29 @@ mod tests {
     fn text_is_cleaned_and_limited() {
         assert_eq!(clean("  a\u{0}b\nc  ", 10), "abc");
         assert_eq!(clean("абвгд", 3), "абв");
+    }
+
+    #[test]
+    fn fans_are_split_into_top_and_first() {
+        let page = r#"x<script>self.__next_f.push([1,"{\"topFans\":{\"__typename\":\"TopFans\",\"allTime\":{\"__typename\":\"TopFansTab\",\"fans\":[{\"__typename\":\"TopFan\",\"fan\":{\"__typename\":\"User\",\"avatarUrl\":\"https://i1.sndcdn.com/avatars-aaa-large.jpg\",\"followed\":false,\"username\":\"broazy\",\"permalinkUrl\":\"https://soundcloud.com/zayce3435\",\"urn\":\"soundcloud:users:286890332\"},\"totalPlays\":17},{\"__typename\":\"TopFan\",\"fan\":{\"__typename\":\"User\",\"username\":\"XACPTS\",\"permalinkUrl\":\"https://soundcloud.com/xacpts\",\"urn\":\"soundcloud:users:1543913289\"},\"totalPlays\":15}],\"viewer\":{\"__typename\":\"TopFanViewer\",\"totalPlays\":3}},\"firstPeriod\":{\"__typename\":\"TopFansTab\",\"fans\":[{\"__typename\":\"TopFan\",\"fan\":{\"__typename\":\"User\",\"username\":\"XACPTS\",\"permalinkUrl\":\"https://soundcloud.com/xacpts\",\"urn\":\"soundcloud:users:1543913289\"},\"totalPlays\":16},{\"__typename\":\"TopFan\",\"fan\":{\"__typename\":\"User\",\"username\":\"broazy\",\"permalinkUrl\":\"https://soundcloud.com/zayce3435\",\"urn\":\"soundcloud:users:286890332\"},\"totalPlays\":17}]}}"])</script>"#;
+        let (top, first) = parse_fan_page(page, 5);
+        let top: Vec<_> = top.iter().map(|fan| (fan.profile.name.as_str(), fan.plays)).collect();
+        let first: Vec<_> = first.iter().map(|fan| (fan.profile.name.as_str(), fan.plays)).collect();
+        assert_eq!(top, [("broazy", 17), ("XACPTS", 15)]);
+        assert_eq!(first, [("XACPTS", 16), ("broazy", 17)]);
+        assert_eq!(parse_fan_page("no fans here", 5).0.len(), 0);
+    }
+
+    #[test]
+    fn fans_come_from_the_new_track_layout() {
+        assert_eq!(
+            fans_page("https://soundcloud.com/dave-elt/4-duffle-bags-xacpts-goffz"),
+            "https://soundcloud.com/n/dave-elt/4-duffle-bags-xacpts-goffz?v2_layout=true"
+        );
+        assert_eq!(
+            fans_page("https://soundcloud.com/a/b/s-token"),
+            "https://soundcloud.com/a/b/s-token"
+        );
     }
 
     #[test]
