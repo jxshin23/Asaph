@@ -140,11 +140,13 @@ impl Root {
             &self.comment.input,
             &self.search_input,
             &self.likes_filter,
+            &self.people_filter,
             &self.library_filter,
         ] {
             input.update(cx, |input, cx| input.set_text("", cx));
         }
         self.likes_query.clear();
+        self.people_query.clear();
         self.library_query.clear();
         self.library = Default::default();
         self.library_view = Default::default();

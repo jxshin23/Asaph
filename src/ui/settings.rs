@@ -1027,7 +1027,6 @@ fn preview(root: &Root) -> AnyElement {
             .into_any_element();
     };
     let status_line = match presence.status {
-        StatusText::Name => "SoundCloud".to_owned(),
         StatusText::State => presence.state.clone(),
         StatusText::Details => presence.details.clone(),
     };
@@ -1309,21 +1308,6 @@ fn discord_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         |s, v| s.discord.on_pause = v,
                     ),
                 ),
-                stacked(
-                    tr("In member list", "В списке участников"),
-                    choice(
-                        "rpc-status",
-                        &[
-                            (StatusText::Name, tr("App", "Приложение")),
-                            (StatusText::State, tr("Artist", "Артист")),
-                            (StatusText::Details, tr("Track", "Трек")),
-                        ],
-                        d.status_text,
-                        root,
-                        cx,
-                        |s, v| s.discord.status_text = v,
-                    ),
-                ),
             ],
             None,
             root,
@@ -1340,11 +1324,11 @@ fn discord_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 }),
             )],
             Some(tr(
-                "Shows the line being sung while synced lyrics play; otherwise, the choice above. \
+                "Shows the line being sung while synced lyrics play; otherwise, the track name. \
                  Discord takes an update about every 4 seconds, so quick lines are skipped. \
                  Track names are sent to lyrics services.",
                 "Показывает строку, которую сейчас поют, если у трека есть синхронизированный \
-                 текст; иначе то, что выбрано выше. Discord принимает обновление примерно раз в \
+                 текст; иначе название трека. Discord принимает обновление примерно раз в \
                  4 секунды, поэтому быстрые строки пропускаются. Названия треков уходят в \
                  сервисы текстов.",
             )),

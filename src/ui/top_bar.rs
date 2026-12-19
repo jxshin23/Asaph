@@ -354,6 +354,7 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
         let bell = root.bell_hovered.clone();
         let mail = root.chat.hovered.clone();
         let unread = root.chat.unread();
+        let notices = root.notices_unread();
         let avatar = fades
             .pressable(div().id("profile"), "profile")
             .flex_none()
@@ -423,15 +424,30 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
                     .when(account.menu, |el| el.child(profile_menu(12., fades, cx))),
             )
             .child(
-                round_button("notifications", "icons/bell.svg", fades)
-                    .on_hover({
-                        let fade = fades.hover("notifications");
-                        move |inside: &bool, window: &mut Window, cx: &mut App| {
-                            bell.set(*inside);
-                            fade(inside, window, cx)
-                        }
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
+                div()
+                    .relative()
+                    .child(
+                        round_button("notifications", "icons/bell.svg", fades)
+                            .on_hover({
+                                let fade = fades.hover("notifications");
+                                move |inside: &bool, window: &mut Window, cx: &mut App| {
+                                    bell.set(*inside);
+                                    fade(inside, window, cx)
+                                }
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
+                    )
+                    .when(notices, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(5.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(theme::accent()),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -781,6 +797,7 @@ fn account(
     let bell = root.bell_hovered.clone();
     let mail = root.chat.hovered.clone();
     let unread = root.chat.unread();
+    let notices = root.notices_unread();
     let row = div().flex().items_center().gap(px(8.)).pr(px(12.));
     if !account.signed_in {
         return row
@@ -833,16 +850,31 @@ fn account(
             }),
     )
     .child(
-        round_button("notifications", "icons/bell.svg", fades)
-            .on_hover({
-                let bell = bell.clone();
-                let fade = fades.hover("notifications");
-                move |inside: &bool, window: &mut Window, cx: &mut App| {
-                    bell.set(*inside);
-                    fade(inside, window, cx)
-                }
-            })
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
+        div()
+            .relative()
+            .child(
+                round_button("notifications", "icons/bell.svg", fades)
+                    .on_hover({
+                        let bell = bell.clone();
+                        let fade = fades.hover("notifications");
+                        move |inside: &bool, window: &mut Window, cx: &mut App| {
+                            bell.set(*inside);
+                            fade(inside, window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
+            )
+            .when(notices, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+            }),
     )
     .when(!split, |el| el.child(settings_button(fades, cx)))
     .child(

@@ -52,9 +52,12 @@ use crate::audio::{Audio, Status};
 use crate::thumb::{self, Thumbs};
 use crate::{theme, token};
 
-const IMAGE_WORKERS: usize = 4;
+// Covers are made by this many threads at a time: fewer means a lower CPU peak while scrolling.
+const IMAGE_WORKERS: usize = 2;
 const UPDATE_COOLDOWN: Duration = Duration::from_secs(30);
-const IMAGE_CAP: usize = 420;
+/// How often new notifications and messages are looked for in the background.
+const ACTIVITY_POLL: Duration = Duration::from_secs(60);
+const IMAGE_CAP: usize = 320;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);
 const HERO_CAP: usize = 12;
 const STATUS_POLL: Duration = Duration::from_millis(100);
@@ -109,11 +112,28 @@ pub enum Owned {
     Liked,
 }
 
+/// Every word (already lowercase) must appear in the title or the subtitle.
+///
+/// Filters run over the whole list on every redraw, so plain English titles are compared in
+/// place, ignoring case, without building a lowercase copy of each one.
 pub fn matches_words(words: &[&str], title: &str, subtitle: &str) -> bool {
-    words.is_empty() || {
-        let haystack = format!("{title} {subtitle}").to_lowercase();
-        words.iter().all(|word| haystack.contains(word))
+    words
+        .iter()
+        .all(|word| contains_lower(title, word) || contains_lower(subtitle, word))
+}
+
+fn contains_lower(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
     }
+    if haystack.is_ascii() && needle.is_ascii() {
+        let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
+        return haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle));
+    }
+    haystack.to_lowercase().contains(needle)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -336,6 +356,9 @@ pub struct Root {
     library: Library,
     images: HashMap<String, Thumbs>,
     wanted: std::cell::RefCell<Vec<String>>,
+    /// The last frame each not-yet-loaded cover was on screen, so covers that were scrolled past
+    /// before their turn are skipped instead of downloaded.
+    pending_seen: std::cell::RefCell<HashMap<String, u64>>,
     frame: u64,
     heroes: HashMap<String, Arc<RenderImage>>,
     profile: profile::State,
@@ -345,6 +368,7 @@ pub struct Root {
     karaoke_live: Cell<bool>,
     ambient_tick: bool,
     active: bool,
+    activity_poll: bool,
     polls: u32,
     epoch: Instant,
     scale: f32,
@@ -460,11 +484,13 @@ pub struct Root {
     search_input: gpui::Entity<input::TextInput>,
     likes_view: Option<LikesView>,
     likes_filter: gpui::Entity<input::TextInput>,
+    people_filter: gpui::Entity<input::TextInput>,
     library_filter: gpui::Entity<input::TextInput>,
     width_input: gpui::Entity<input::TextInput>,
     library_query: String,
     playlist_kind: Owned,
     likes_query: String,
+    people_query: String,
     placeholders: Option<bool>,
     field_hovered: Rc<Cell<bool>>,
 }
@@ -567,6 +593,7 @@ impl Root {
             library: Library::default(),
             images: HashMap::new(),
             wanted: std::cell::RefCell::new(Vec::new()),
+            pending_seen: std::cell::RefCell::new(HashMap::new()),
             frame: 0,
             heroes: HashMap::new(),
             profile: profile::State::default(),
@@ -575,6 +602,7 @@ impl Root {
             karaoke_live: Cell::new(false),
             ambient_tick: false,
             active: true,
+            activity_poll: false,
             polls: 0,
             epoch: Instant::now(),
             scale: 1.,
@@ -702,6 +730,9 @@ impl Root {
             likes_filter: cx
                 .new(|cx| input::TextInput::new(crate::i18n::tr("Filter"), SEARCH_MAX, cx)),
             likes_query: String::new(),
+            people_filter: cx
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Filter"), SEARCH_MAX, cx)),
+            people_query: String::new(),
             library_filter: cx
                 .new(|cx| input::TextInput::new(crate::i18n::tr("Filter"), SEARCH_MAX, cx)),
             library_query: String::new(),
@@ -1600,6 +1631,8 @@ impl Root {
                 })
                 .map(|view| (view.owner.clone(), view.avatar.clone()))
                 .unwrap_or_default();
+            self.people_filter.update(cx, |input, cx| input.clear(cx));
+            self.people_query.clear();
             self.people_view = Some(PeopleView {
                 kind,
                 id,
@@ -1676,7 +1709,11 @@ impl Root {
                 view.items = items;
                 view.loading = false;
                 this.request_images(images, cx);
-                this.request_waves(waves, cx);
+                // The Likes page is a grid of covers: it never draws waveforms, so fetching one
+                // per like would only cost network and CPU.
+                if kind != People::Likes {
+                    this.request_waves(waves, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -1970,8 +2007,14 @@ impl Root {
             if let Some((image, ambient)) = loaded {
                 this.update(cx, |this, cx| {
                     if this.heroes.len() >= HERO_CAP {
-                        this.heroes.clear();
-                        this.ambients.clear();
+                        // Let the window free their GPU copies as well as the memory here.
+                        for (_, image) in this.heroes.drain() {
+                            cx.drop_image(image, None);
+                        }
+                        for (_, (wide, turned)) in this.ambients.drain() {
+                            cx.drop_image(wide, None);
+                            cx.drop_image(turned, None);
+                        }
                     }
                     if let Some(ambient) = ambient {
                         this.ambients.insert(url.clone(), ambient);
@@ -2411,11 +2454,9 @@ impl Root {
                 .set_for(key)
                 .map(|set| set.tracks.clone())
                 .unwrap_or_default(),
-            List::People => self
-                .people_view
-                .as_ref()
-                .map(|view| view.items.clone())
-                .unwrap_or_default(),
+            // The tiles on a filtered Likes page are numbered within what is shown, so the queue
+            // has to be built from the same filtered list.
+            List::People => self.people_items().into_iter().cloned().collect(),
             List::MyLikes => self.shelf_items("likes").to_vec(),
             List::Liked => self.liked_items().into_iter().cloned().collect(),
             List::Detail => self
@@ -2494,6 +2535,22 @@ impl Root {
         }
     }
 
+    /// The likes on a profile's Likes page that match the filter box on that page.
+    fn people_items(&self) -> Vec<&Item> {
+        let Some(view) = self.people_view.as_ref() else {
+            return Vec::new();
+        };
+        let filter = self.people_query.to_lowercase();
+        let words: Vec<&str> = filter.split_whitespace().collect();
+        if words.is_empty() {
+            return view.items.iter().collect();
+        }
+        view.items
+            .iter()
+            .filter(|item| matches_words(&words, &item.title, &item.subtitle))
+            .collect()
+    }
+
     fn liked_items(&self) -> Vec<&Item> {
         let Some(view) = self.likes_view.as_ref() else {
             return Vec::new();
@@ -2502,12 +2559,7 @@ impl Root {
         let words: Vec<&str> = filter.split_whitespace().collect();
         view.items
             .iter()
-            .filter(|item| {
-                words.is_empty() || {
-                    let haystack = format!("{} {}", item.title, item.subtitle).to_lowercase();
-                    words.iter().all(|word| haystack.contains(word))
-                }
-            })
+            .filter(|item| matches_words(&words, &item.title, &item.subtitle))
             .collect()
     }
 
@@ -2608,9 +2660,10 @@ impl Root {
         else {
             return;
         };
-        let handle = &self.detail_scroll.handle;
-        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
-        if left >= 2400. {
+        // Keep reading the whole list while the window is in front, one page after another, so
+        // the scrollbar covers every like and dragging it down really reaches the bottom (the
+        // filter needs every like too). Only the details are loaded; covers load as they scroll in.
+        if !self.active {
             return;
         }
         if let Some(view) = self.people_view.as_mut() {
@@ -2649,12 +2702,7 @@ impl Root {
                     .collect();
                 view.next = next.filter(|_| !fresh.is_empty());
                 view.items.extend(fresh.iter().cloned());
-                let waves: Vec<String> = fresh
-                    .iter()
-                    .filter_map(|item| item.waveform.clone())
-                    .collect();
                 this.extend_queue(List::People, &fresh);
-                this.request_waves(waves, cx);
                 cx.notify();
             })
             .ok();
@@ -2732,9 +2780,11 @@ impl Root {
         {
             return;
         }
+        // A search has to see every like, so while one is typed the rest keep loading.
+        let searching = !self.likes_query.trim().is_empty();
         let handle = &self.detail_scroll.handle;
         let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
-        if left < 1200. {
+        if searching || left < 1200. {
             self.load_likes(true, cx);
         }
     }
@@ -3092,6 +3142,7 @@ impl Root {
                         this.load_liked_sets(cx);
                         this.load_reposts(cx);
                         this.load_conversations(cx);
+                        this.start_activity_poll(cx);
                         if this.settings.general.check_updates_on_startup
                             && this.requested.insert("update-check".to_owned())
                         {
@@ -3145,6 +3196,12 @@ impl Root {
             }
             cx.spawn(async move |this, cx| {
                 for url in batch {
+                    // Scrolled past while waiting in line: don't spend CPU on it now.
+                    match this.update(cx, |this, _| this.still_wanted(&url)) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(_) => return,
+                    }
                     let fetch_url = url.clone();
                     let thumbs = cx
                         .background_executor()
@@ -3162,9 +3219,10 @@ impl Root {
                     };
                     let alive = this.update(cx, |this, cx| {
                         this.image_failures.remove(&url);
+                        this.pending_seen.borrow_mut().remove(&url);
                         thumbs.used.set(this.frame);
                         this.images.insert(url, thumbs);
-                        this.evict_images();
+                        this.evict_images(cx);
                         cx.notify();
                     });
                     if alive.is_err() {
@@ -3173,6 +3231,20 @@ impl Root {
                 }
             })
             .detach();
+        }
+    }
+
+    /// False when a cover waiting for its turn has not been drawn for a while (it was scrolled
+    /// away). It is forgotten so that scrolling back asks for it again.
+    fn still_wanted(&mut self, url: &str) -> bool {
+        let seen = self.pending_seen.borrow().get(url).copied();
+        match seen {
+            Some(frame) if self.frame.saturating_sub(frame) > 8 => {
+                self.pending_seen.borrow_mut().remove(url);
+                self.requested.remove(url);
+                false
+            }
+            _ => true,
         }
     }
 
@@ -3197,7 +3269,7 @@ impl Root {
         .detach();
     }
 
-    fn evict_images(&mut self) {
+    fn evict_images(&mut self, cx: &mut Context<Self>) {
         if self.images.len() <= IMAGE_CAP {
             return;
         }
@@ -3211,7 +3283,12 @@ impl Root {
         idle.sort_unstable();
         let excess = self.images.len() - IMAGE_CAP * 4 / 5;
         for (_, url) in idle.into_iter().take(excess) {
-            self.images.remove(&url);
+            // The window keeps a GPU copy of every picture it has drawn until it is told to let
+            // it go; without this each evicted cover stayed in video memory for good.
+            if let Some(thumbs) = self.images.remove(&url) {
+                cx.drop_image(thumbs.large, None);
+                cx.drop_image(thumbs.small, None);
+            }
             self.requested.remove(&url);
         }
     }
@@ -3329,10 +3406,62 @@ impl Root {
                 if !list.is_empty() {
                     this.notifications = list;
                 }
+                // The first run starts with everything seen; an open popup is being read.
+                if this.notice_popup || this.settings.notices_seen.is_none() {
+                    this.mark_notices_seen(cx);
+                }
                 this.request_images(images, cx);
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn newest_notice(&self) -> &str {
+        self.notifications
+            .iter()
+            .map(|notice| notice.created.as_str())
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// True when a notification newer than the last one the user looked at has arrived.
+    fn notices_unread(&self) -> bool {
+        let Some(seen) = self.settings.notices_seen.as_deref() else {
+            return false;
+        };
+        !self.notice_popup && self.newest_notice() > seen
+    }
+
+    fn mark_notices_seen(&mut self, cx: &mut Context<Self>) {
+        let newest = self.newest_notice().to_owned();
+        if self.settings.notices_seen.as_deref() == Some(newest.as_str()) {
+            return;
+        }
+        self.settings.notices_seen = Some(newest);
+        self.save_settings(cx);
+    }
+
+    /// Looks for new notifications and messages once a minute, so the bell and the mail icon light
+    /// up without opening them. Two small requests a minute; nothing runs while signed out.
+    fn start_activity_poll(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.activity_poll, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ACTIVITY_POLL).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.state == State::Ready && this.library.user_id.is_some() {
+                        this.load_notifications(cx);
+                        this.load_conversations(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
         })
         .detach();
     }
@@ -3345,6 +3474,7 @@ impl Root {
         self.chat.popup = false;
         self.notice_popup = true;
         self.load_notifications(cx);
+        self.mark_notices_seen(cx);
         cx.notify();
     }
 
@@ -3482,6 +3612,10 @@ impl Root {
         if query != self.likes_query {
             self.likes_query = query.to_owned();
         }
+        let query = self.people_filter.read(cx).text();
+        if query != self.people_query {
+            self.people_query = query.to_owned();
+        }
         let query = self.library_filter.read(cx).text();
         if query != self.library_query {
             self.library_query = query.to_owned();
@@ -3498,6 +3632,9 @@ impl Root {
             input.set_placeholder(crate::i18n::tr("Write a comment"))
         });
         self.likes_filter.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("Filter"))
+        });
+        self.people_filter.update(cx, |input, _| {
             input.set_placeholder(crate::i18n::tr("Filter"))
         });
         self.library_filter.update(cx, |input, _| {
@@ -3519,6 +3656,7 @@ impl Root {
             &self.rpc_state,
             &self.search_input,
             &self.likes_filter,
+            &self.people_filter,
             &self.library_filter,
             &self.width_input,
             &self.comment.input,
@@ -3617,27 +3755,31 @@ impl Root {
     }
 
     fn sync_discord(&mut self) {
+        // Runs every status poll: nothing is copied while the status is switched off.
+        if !self.settings.discord.enabled {
+            self.discord.set(None);
+            return;
+        }
         let lyric = self.discord_lyric();
-        let track = self
+        let presence = self
             .now
             .as_ref()
             .and_then(|now| now.queue.get(now.index))
-            .cloned();
-        let duration = if self.status.duration_ms > 0 {
-            self.status.duration_ms
-        } else {
-            track.as_ref().map_or(0, |track| track.duration_ms)
-        };
-        let presence = track.and_then(|track| {
-            crate::discord::build(
-                &self.settings.discord,
-                &track,
-                self.status.playing,
-                self.status.position_ms,
-                duration,
-                lyric.as_deref(),
-            )
-        });
+            .and_then(|track| {
+                let duration = if self.status.duration_ms > 0 {
+                    self.status.duration_ms
+                } else {
+                    track.duration_ms
+                };
+                crate::discord::build(
+                    &self.settings.discord,
+                    track,
+                    self.status.playing,
+                    self.status.position_ms,
+                    duration,
+                    lyric.as_deref(),
+                )
+            });
         self.discord.set(presence);
     }
 
@@ -3919,6 +4061,16 @@ impl Root {
             None => {
                 if !self.requested.contains(url) {
                     self.wanted.borrow_mut().push(url.clone());
+                }
+                let mut seen = self.pending_seen.borrow_mut();
+                match seen.get_mut(url) {
+                    Some(frame) => *frame = self.frame,
+                    None => {
+                        if seen.len() > 4000 {
+                            seen.clear();
+                        }
+                        seen.insert(url.clone(), self.frame);
+                    }
                 }
                 None
             }

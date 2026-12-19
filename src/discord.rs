@@ -13,7 +13,7 @@ const APP_ID: &str = "1090770350251458592";
 /// spacing them evenly keeps every update landing, each with the newest state.
 const SPACING: Duration = Duration::from_millis(4200);
 const RETRY: Duration = Duration::from_secs(15);
-/// What "Listening to ..." says in the member list and on the profile card.
+/// What "Listening to ..." says on the profile card.
 const NAME: &str = "SoundCloud";
 const REPO: &str = "https://github.com/jxshin23/Auralis";
 
@@ -70,7 +70,6 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         .name(NAME)
         .activity_type(ActivityType::Listening)
         .status_display_type(match presence.status {
-            StatusText::Name => StatusDisplayType::Name,
             StatusText::State => StatusDisplayType::State,
             StatusText::Details => StatusDisplayType::Details,
         })
@@ -246,7 +245,7 @@ pub fn build(
         state = format!("\u{275a}\u{275a} {}", clock(position_ms));
     }
     // The sung line takes the member list; what it replaces moves to the artwork's tooltip.
-    let mut status = cfg.status_text;
+    let mut status = StatusText::Details;
     let mut hover = None;
     if let Some(line) = lyric
         .filter(|_| cfg.lyrics && playing)
@@ -320,7 +319,7 @@ mod tests {
         assert_eq!(sung.hover.as_deref(), Some("Artist"));
         // No line, or paused: the user's own choice.
         let none = build(&cfg, &track(), true, 0, 200_000, None).unwrap();
-        assert!(none.status == cfg.status_text && none.state == "Artist");
+        assert!(none.status == StatusText::Details && none.state == "Artist");
         cfg.on_pause = crate::settings::OnPause::Show;
         let paused = build(&cfg, &track(), false, 0, 200_000, Some("hello")).unwrap();
         assert!(!paused.state.contains("hello"));

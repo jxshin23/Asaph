@@ -38,16 +38,18 @@ pub fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
 pub fn make(bytes: &[u8], scale: f32) -> Option<Thumbs> {
     let source = decode(bytes)?;
     let side = |logical: f32| ((logical * scale).round() as u32).clamp(1, 1024);
-    let render = |logical: f32| {
-        let size = side(logical);
-        let resized = source.resize_to_fill(size, size, FilterType::Lanczos3);
-        Arc::new(RenderImage::new(vec![Frame::new(bgra(
-            resized.into_rgba8(),
-        ))]))
+    // The small one is made from the large one: far fewer pixels to filter than the original.
+    let big = side(LARGE);
+    let little = side(SMALL);
+    // CatmullRom looks the same at thumbnail size and costs far less CPU than Lanczos3.
+    let large = source.resize_to_fill(big, big, FilterType::CatmullRom);
+    let small = large.resize_exact(little, little, FilterType::Triangle);
+    let render = |image: image::DynamicImage| {
+        Arc::new(RenderImage::new(vec![Frame::new(bgra(image.into_rgba8()))]))
     };
     Some(Thumbs {
-        large: render(LARGE),
-        small: render(SMALL),
+        large: render(large),
+        small: render(small),
         used: std::cell::Cell::new(0),
     })
 }

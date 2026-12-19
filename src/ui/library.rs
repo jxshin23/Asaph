@@ -11,7 +11,7 @@ const GAP: f32 = 24.;
 const TEXT: f32 = 48.;
 const PLAY: f32 = 44.;
 const LIKE_ROWS: usize = 2;
-const FIELD_WIDTH: f32 = 240.;
+pub(super) const FIELD_WIDTH: f32 = 240.;
 
 pub(super) struct Grid {
     pub(super) columns: usize,
@@ -173,7 +173,7 @@ fn empty() -> AnyElement {
         .into_any_element()
 }
 
-fn skeletons(shape: &Grid, round: bool) -> AnyElement {
+pub(super) fn skeletons(shape: &Grid, round: bool) -> AnyElement {
     div()
         .flex()
         .gap(px(GAP))
@@ -424,7 +424,8 @@ pub(super) fn tile(
         .bg(theme::card())
         .opacity(root.fades.dim(&key))
         .when(playable || target.is_some(), |el| el.cursor_pointer())
-        .on_hover(root.fades.hover(key.clone()))
+        // No fade: every frame of one redraws the whole page, so the overlay just switches.
+        .on_hover(root.fades.hover_with(key.clone(), std::time::Duration::ZERO))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if current && playable {
                 this.toggle(cx);
@@ -647,7 +648,7 @@ fn items_tab(
     )
 }
 
-fn nothing_found() -> AnyElement {
+pub(super) fn nothing_found() -> AnyElement {
     div()
         .text_color(theme::fg_3())
         .child(crate::i18n::tr("Nothing found."))
@@ -909,12 +910,19 @@ fn likes(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
     }
     let shown = root.liked_items();
     if shown.is_empty() {
+        // The search is still reading the rest of the likes: not a miss yet.
+        let reading = !view.failed
+            && (view.loading || view.next.is_some())
+            && !root.likes_query.trim().is_empty();
         return body
-            .child(
+            .child(if reading {
+                skeletons(shape, false)
+            } else {
                 div()
                     .text_color(theme::fg_3())
-                    .child(crate::i18n::tr("Nothing found.")),
-            )
+                    .child(crate::i18n::tr("Nothing found."))
+                    .into_any_element()
+            })
             .into_any_element();
     }
     let list = if root.likes_grid {

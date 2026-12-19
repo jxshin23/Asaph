@@ -441,6 +441,8 @@ struct QueueSource {
     warm: bool,
     finishing: bool,
     raw: Vec<f32>,
+    /// Samples of silence still owed after the decoder fell behind.
+    silence: usize,
 }
 
 impl QueueSource {
@@ -508,12 +510,21 @@ impl Iterator for QueueSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if self.silence > 0 {
+            self.silence -= 1;
+            return Some(0.0);
+        }
         if self.cursor >= self.chunk.len() {
             self.chunk.clear();
             self.cursor = 0;
             match self.refill() {
                 Some(true) => {}
-                Some(false) => return Some(0.0),
+                Some(false) => {
+                    // Whole frames of silence, so the channels stay in step. Asking again for
+                    // every single sample would take the queue's lock ~90,000 times a second.
+                    self.silence = (self.channels.get() as usize).max(1) * 64 - 1;
+                    return Some(0.0);
+                }
                 None => return None,
             }
         }
@@ -571,8 +582,12 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
     let mut volume = 1.;
     let mut current: Option<Playback> = None;
     let mut paused = false;
+    // Once a track has ended or failed its status cannot change until the next command, so the
+    // thread sleeps on the channel instead of waking 20 times a second for nothing.
+    let mut settled = false;
     loop {
         let wait = match &current {
+            _ if settled => None,
             None => None,
             Some(playback)
                 if !playback.attached && !playback.queue.failed.load(Ordering::SeqCst) =>
@@ -588,6 +603,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
         };
         match received {
             Ok(command) => {
+                settled = false;
                 let load = match command {
                     Command::Load(hls, position, head) => {
                         paused = false;
@@ -669,6 +685,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 warm: false,
                 finishing: false,
                 raw: Vec::new(),
+                silence: 0,
             });
             playback.attached = true;
             if !paused {
@@ -705,6 +722,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 }
             }
         };
+        settled = next.ended || next.failed;
         if let Ok(mut shared) = status.lock() {
             *shared = next;
         }

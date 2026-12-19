@@ -173,7 +173,6 @@ pub enum OnPause {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum StatusText {
-    Name,
     State,
     #[default]
     Details,
@@ -188,7 +187,6 @@ pub struct Discord {
     pub state: String,
     pub timer: Timer,
     pub on_pause: OnPause,
-    pub status_text: StatusText,
     /// Shows the line being sung in the member list while synced lyrics play.
     pub lyrics: bool,
 }
@@ -202,7 +200,6 @@ impl Default for Discord {
             state: "{artist}".into(),
             timer: Timer::Remaining,
             on_pause: OnPause::Hide,
-            status_text: StatusText::Details,
             lyrics: false,
         }
     }
@@ -280,6 +277,8 @@ pub struct Settings {
     pub tempo: TempoSettings,
     /// The last version whose "What's new" window was dismissed.
     pub last_seen_version: Option<String>,
+    /// The newest notification the user has looked at, so the bell only lights up for newer ones.
+    pub notices_seen: Option<String>,
 }
 
 const LIMIT: u64 = 256 * 1024;

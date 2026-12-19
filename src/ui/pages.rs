@@ -2456,7 +2456,7 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     .map(|profile| [profile.likes, profile.followings, profile.followers])
             })
             .unwrap_or_default();
-        body = body.child(counted_segments(
+        let tabs = counted_segments(
             "people-tab",
             &options,
             view.kind,
@@ -2471,7 +2471,39 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             root,
             cx,
             move |this, kind, cx| this.open(Page::People(kind, id), cx),
-        ));
+        );
+        // On the Likes page the tabs keep the left and a filter that only searches these likes
+        // sits at the right, like the Filter box on the website's own Likes page.
+        let bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(tabs)
+            .when(view.kind == People::Likes, |el| {
+                el.child(
+                    super::field::field(
+                        "people-filter",
+                        &root.people_filter,
+                        if theme::is_og() {
+                            None
+                        } else {
+                            Some("icons/search.svg")
+                        },
+                        root,
+                        cx,
+                    )
+                    .flex_none()
+                    .w(px(if theme::is_og() {
+                        307.
+                    } else {
+                        super::library::FIELD_WIDTH
+                    }))
+                    .h(px(36.))
+                    .rounded(px(if theme::is_og() { 4. } else { 999. })),
+                )
+            });
+        body = body.child(bar);
     }
     if view.loading {
         return body.child(
@@ -2497,28 +2529,41 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             );
         }
         let shape = super::library::grid(root);
+        let shown = root.people_items();
+        let content = if shown.is_empty() {
+            // The filter is still reading the rest of the likes: not a miss yet.
+            let reading =
+                !root.people_query.trim().is_empty() && (view.more || view.next.is_some());
+            if reading {
+                super::library::skeletons(&shape, false)
+            } else {
+                super::library::nothing_found()
+            }
+        } else {
+            super::library::grid_rows(
+                "people-likes-grid",
+                &shown,
+                |item| item.id.clone(),
+                &shape,
+                root,
+                |index, item| {
+                    super::library::tile(
+                        "people-likes",
+                        index,
+                        item,
+                        shape.size,
+                        Some((List::People, index)),
+                        root,
+                        cx,
+                    )
+                },
+            )
+        };
         return body.child(
             div()
                 .w_full()
                 .relative()
-                .child(super::library::grid_rows(
-                    "people-likes-grid",
-                    &view.items,
-                    |item| item.id.clone(),
-                    &shape,
-                    root,
-                    |index, item| {
-                        super::library::tile(
-                            "people-likes",
-                            index,
-                            item,
-                            shape.size,
-                            Some((List::People, index)),
-                            root,
-                            cx,
-                        )
-                    },
-                ))
+                .child(content)
                 .child(super::library::probe(root)),
         );
     }
