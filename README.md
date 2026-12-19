@@ -35,7 +35,7 @@ The SoundCloud website is a full browser tab. Auralis is a single small app that
 - Paste a SoundCloud link into the search bar and it opens right there
 
 **Make it yours**
-- Light and dark themes, eight app icons, interface zoom, macOS or Windows window buttons
+- Light and dark themes, eight app icons, interface zoom, macOS-style or Windows-style window buttons
 - English and Russian
 - Close to tray, start minimized, **streamer mode** that hides the window from screen sharing
 - **Discord Rich Presence** with editable lines and a live preview
@@ -49,12 +49,10 @@ The SoundCloud website is a full browser tab. Auralis is a single small app that
 
 ## Install
 
-Grab the latest build from the [Releases](../../releases) page.
+1. Download the latest installer from the [Releases](../../releases) page.
+2. Run it. Auralis updates itself from then on.
 
-| Platform | How |
-| --- | --- |
-| Windows | Run the installer. |
-| macOS | Open the `.dmg` and drag Auralis into Applications. The app isn't notarized, so the first launch is blocked: open **System Settings → Privacy & Security** and choose **Open Anyway**. If that option doesn't show up, run `xattr -dr com.apple.quarantine /Applications/Auralis.app` once. |
+Windows only for now.
 
 ## Quick tour
 
@@ -69,7 +67,7 @@ Grab the latest build from the [Releases](../../releases) page.
 
 ## Build it yourself
 
-You need [Rust](https://rustup.rs) (stable). On Windows, install the MSVC build tools. On macOS, the Xcode Command Line Tools are enough (`xcode-select --install`).
+You need [Rust](https://rustup.rs) (stable) and the MSVC build tools.
 
 ```sh
 git clone https://github.com/jxshin23/Auralis.git
@@ -85,7 +83,6 @@ cargo run --release
 <br>
 
 - **Windows installer:** install [NSIS](https://nsis.sourceforge.io), set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, then run `release/release.ps1`.
-- **macOS app and disk image:** run `release/macos.sh`, or `release/macos.sh --universal` for one app that runs on Apple silicon and Intel. Output lands in `release/out`. It is signed ad hoc, so set `MACOS_SIGNING_IDENTITY` to a Developer ID identity to sign it for sharing.
 - **Publishing an update:** rename the `## Unreleased` section in `CHANGELOG.md` to `## <version>`, raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The same changelog text appears in the app's "What's new" window and becomes the GitHub release notes. The workflow fails if the section is missing. Keep using the original signing key so existing installs can verify the update.
 
 </details>
@@ -93,7 +90,7 @@ cargo run --release
 ## Privacy
 
 - **Your session** is stored with per-user Windows DPAPI in `%LOCALAPPDATA%\dev.scawe.desktop\session.dat`. Older Credential Manager sessions migrate automatically after a verified local write.
-- **The local snapshot** of your profile, feed and library (metadata and listening history, no token and no audio) is DPAPI-protected on Windows and a private file in `~/Library/Caches/dev.scawe.desktop` on macOS. Signing out removes both.
+- **The local snapshot** of your profile, feed and library (metadata and listening history, no token and no audio) is protected with DPAPI. Signing out removes both.
 - **Lyrics** are looked up only while the lyrics view is open, or for every track if lyrics in the Discord status are on. The lookup sends the track's title, artist and length to LRCLIB, Kugou and NetEase. Kugou's search falls back to plain HTTP when its encrypted search finds nothing.
 
 ## Built with
