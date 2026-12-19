@@ -988,6 +988,7 @@ impl Root {
             }
             _ => {
                 self.refresh_liked(cx);
+                self.refresh_followings(cx);
                 self.reload(page, cx);
             }
         }
@@ -1010,6 +1011,38 @@ impl Root {
                 }
                 if let Ok(liked) = liked {
                     this.library.liked = liked;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Re-reads who the account follows, so profiles show the real Follow/Following state
+    /// instead of whatever was loaded at start-up. A result that arrives while a follow or
+    /// unfollow is still being sent is dropped, so it cannot undo that change.
+    fn refresh_followings(&mut self, cx: &mut Context<Self>) {
+        let Some(user) = self.library.user_id else {
+            return;
+        };
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let followed = cx
+                .background_executor()
+                .spawn(async move { session.following_ids(user) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin)
+                    || this.pending_actions.iter().any(|key| key.starts_with("follow:"))
+                {
+                    return;
+                }
+                if let Ok(followed) = followed
+                    && followed != this.library.followings
+                {
+                    this.library.followings = followed;
                     cx.notify();
                 }
             })
@@ -1180,6 +1213,7 @@ impl Root {
 
     fn load_track(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
         self.fetched.insert(Page::Track(id), Instant::now());
+        self.refresh_followings(cx);
         if quiet && self.track_view.as_ref().is_some_and(|view| view.id == id) {
             self.fetch_track(id, true, cx);
             return;
@@ -1491,6 +1525,7 @@ impl Root {
     }
 
     fn load_playlist(&mut self, key: u64, quiet: bool, cx: &mut Context<Self>) {
+        self.refresh_followings(cx);
         self.fetched.insert(Page::Playlist(key), Instant::now());
         let keep = quiet
             && self
@@ -1816,7 +1851,7 @@ impl Root {
             move |session| session.follow_action(user, follow),
             parent,
             cx,
-            move |this, done, _| {
+            move |this, done, cx| {
                 this.pending_actions.remove(&key);
                 if !done {
                     if follow {
@@ -1824,6 +1859,22 @@ impl Root {
                     } else {
                         this.library.followings.insert(user);
                     }
+                } else {
+                    // Keep the follower count on the open profile in step with the change.
+                    if let Some(profile) = this
+                        .user_view
+                        .as_mut()
+                        .filter(|view| view.id == user)
+                        .and_then(|view| view.profile.as_mut())
+                        && let Some(count) = profile.followers.as_mut()
+                    {
+                        *count = if follow {
+                            count.saturating_add(1)
+                        } else {
+                            count.saturating_sub(1)
+                        };
+                    }
+                    this.cache_account(cx);
                 }
             },
         );
@@ -2100,6 +2151,7 @@ impl Root {
 
     fn load_user(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
         self.fetched.insert(Page::User(id), Instant::now());
+        self.refresh_followings(cx);
         let keep = quiet && self.user_view.as_ref().is_some_and(|view| view.id == id);
         if !keep {
             self.user_view = Some(UserView {

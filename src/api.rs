@@ -771,19 +771,35 @@ impl Session {
                 ));
                 library.feed = feed.join().unwrap_or_default();
                 library.liked = liked.join().unwrap_or_default();
-                library.followings = self
-                    .get::<Page<RawProfile>>(&format!("/users/{id}/followings?limit=200"))
-                    .map(|page| {
-                        page.collection
-                            .into_iter()
-                            .filter_map(|raw| raw.id)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                library.followings = self.following_ids(id).unwrap_or_default();
                 library.suggested = self.suggested(0);
             });
         }
         library.shelves.retain(|shelf| !shelf.items.is_empty());
+    }
+
+    /// Every account `user_id` follows. The server returns them a page at a time, so this keeps
+    /// going until there is no next page; reading only the first page made everyone followed
+    /// after the first 200 look unfollowed, and the Follow button then sent a follow instead of
+    /// an unfollow.
+    pub fn following_ids(&self, user_id: u64) -> Result<HashSet<u64>, ApiError> {
+        let mut followed = HashSet::new();
+        let mut offset: Option<String> = None;
+        for _ in 0..100 {
+            let mut path = format!("/users/{user_id}/followings?limit=200&linked_partitioning=1");
+            if let Some(offset) = &offset {
+                path.push_str("&offset=");
+                path.push_str(offset);
+            }
+            let page: Page<RawProfile> = self.get(&path)?;
+            let before = followed.len();
+            followed.extend(page.collection.into_iter().filter_map(|raw| raw.id));
+            offset = next_offset(page.next_href.as_deref());
+            if offset.is_none() || followed.len() == before {
+                break;
+            }
+        }
+        Ok(followed)
     }
 
     /// Every track the account has liked. The server returns the ids a page at a time, so this
