@@ -37,8 +37,6 @@ cargo run --release
 
 `gpui/` holds the GPUI crates from [Zed](https://github.com/zed-industries/zed) with a few rendering changes, under their Apache-2.0 license.
 
-On macOS, sign-in and captcha windows use the system WebKit, settings live in `~/Library/Application Support/dev.scawe.desktop`, and the session is kept in the Keychain. Updates download the new disk image, check its signature, replace the app and relaunch it. Taskbar thumbnail buttons are Windows-only.
-
 On Windows, the app protects your SoundCloud session with per-user Windows DPAPI in `%LOCALAPPDATA%\dev.scawe.desktop\session.dat`. Existing Credential Manager sessions migrate automatically after a verified local write. New sign-ins are saved after SoundCloud confirms the account.
 
 The app keeps a local snapshot of your profile, feed and library for startup and connection outages. Windows protects this file with DPAPI. On macOS it is a private file in `~/Library/Caches/dev.scawe.desktop`. The snapshot contains metadata, including listening history, but no session token or audio. Sign out to remove the session and snapshot.
