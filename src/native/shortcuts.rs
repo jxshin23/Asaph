@@ -75,7 +75,16 @@ fn update(icon: AppIcon) -> Option<()> {
 /// Each variant has its own file: the shell caches icons by path, so rewriting one file in place
 /// would keep showing the old picture.
 fn icon_file(icon: AppIcon) -> Option<PathBuf> {
-    let name = match icon {
+    let custom: String;
+    let name: &str = match icon {
+        AppIcon::Custom => {
+            // A new picture gets a new file name, because the shell caches icons by path.
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            super::custom_icon_bytes()?.hash(&mut hasher);
+            custom = format!("appicon-custom-{:x}.ico", hasher.finish());
+            &custom
+        }
         AppIcon::One => "appicon-1.ico",
         AppIcon::Two => "appicon-2.ico",
         AppIcon::Three => "appicon-3.ico",

@@ -165,7 +165,7 @@ fn reposts_toggle(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .w(px(40.))
                 .h(px(22.))
                 .rounded_full()
-                .bg(theme::mix(theme::card(), gpui::rgb(theme::ORANGE), on))
+                .bg(theme::mix(theme::card(), theme::orange(), on))
                 .child(
                     div()
                         .absolute()
@@ -423,7 +423,7 @@ pub fn card(
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(gpui::rgb(theme::ORANGE))
+                                .text_color(theme::orange())
                                 .child(format!("# {}", track.genre)),
                         )
                     }),
@@ -790,7 +790,7 @@ fn paint_wave(
     let upper = (height * UPPER).round();
     let lower = height - upper - 1.;
     let og = theme::is_og();
-    let orange = gpui::rgb(theme::ORANGE);
+    let orange = theme::orange();
     let played = if og { orange } else { theme::fg() };
     let preview = if og {
         theme::fade(orange, 0.6)
@@ -1036,7 +1036,7 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                                     })
                                     .size(px(12.))
                                     .text_color(if liked {
-                                        gpui::rgb(theme::ORANGE)
+                                        theme::orange()
                                     } else {
                                         color
                                     }),
@@ -1079,7 +1079,11 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                                 svg()
                                     .path("icons/repeat.svg")
                                     .size(px(12.))
-                                    .text_color(color),
+                                    .text_color(if reposted {
+                                        theme::orange()
+                                    } else {
+                                        color
+                                    }),
                             )
                             .children(track.reposts.map(compact)),
                     )
@@ -1099,11 +1103,11 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .children(stat("icons/play.svg", track.plays, gpui::rgb(theme::ORANGE)))
+                .children(stat("icons/play.svg", track.plays, theme::orange()))
                 .children(stat(
                     "icons/comment.svg",
                     track.comments,
-                    gpui::rgb(theme::ORANGE),
+                    theme::orange(),
                 )),
         )
 }

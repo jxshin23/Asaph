@@ -106,7 +106,7 @@ fn tagged(line: &str) -> gpui::StyledText {
             marks.push((
                 start..end,
                 gpui::HighlightStyle {
-                    color: Some(gpui::rgb(theme::ORANGE).into()),
+                    color: Some(theme::orange().into()),
                     ..Default::default()
                 },
             ));
@@ -335,7 +335,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 })
                 .size(px(16.))
                 .text_color(if liked {
-                    gpui::rgb(theme::ORANGE)
+                    theme::orange()
                 } else {
                     theme::fg_2()
                 }),

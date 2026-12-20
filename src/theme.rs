@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::{Rgba, Styled, px, rgb, rgba};
 
@@ -77,6 +77,52 @@ pub fn radius(modern: f32) -> f32 {
 
 pub const ORANGE: u32 = 0xff5500;
 
+const UNSET: u32 = u32::MAX;
+static ACCENT: AtomicU32 = AtomicU32::new(UNSET);
+static CUSTOM_BG: AtomicU32 = AtomicU32::new(UNSET);
+
+/// The accent color the user picked, or `None` for the original orange.
+pub fn set_accent(color: Option<u32>) {
+    ACCENT.store(color.map_or(UNSET, |color| color & 0xffffff), Ordering::Relaxed);
+}
+
+fn accent_value() -> u32 {
+    match ACCENT.load(Ordering::Relaxed) {
+        UNSET => ORANGE,
+        color => color,
+    }
+}
+
+/// The accent of the app: orange unless the user picked another color. Likes, reposts, the
+/// progress bar and everything else that used to be hard-wired orange follow it.
+pub fn orange() -> Rgba {
+    rgb(accent_value())
+}
+
+/// A solid background color the user picked, or `None` for the default one.
+pub fn set_custom_bg(color: Option<u32>) {
+    CUSTOM_BG.store(color.map_or(UNSET, |color| color & 0xffffff), Ordering::Relaxed);
+}
+
+pub fn custom_bg() -> Option<u32> {
+    match CUSTOM_BG.load(Ordering::Relaxed) {
+        UNSET => None,
+        color => Some(color),
+    }
+}
+
+/// Perceived brightness of a 0xRRGGBB color, from 0 (black) to 1 (white).
+pub fn luminance(color: u32) -> f32 {
+    let channel = |shift: u32| ((color >> shift) & 0xff) as f32 / 255.;
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/// The background nudged toward white (dark backgrounds) or black (light ones): the fill of
+/// panels, cards and the player when the user picked their own background color.
+fn lift(amount: f32) -> Rgba {
+    mix(bg(), pick(rgb(0xffffff), rgb(0x000000)), amount)
+}
+
 static GLASS: AtomicBool = AtomicBool::new(true);
 
 pub fn set_glass(glass: bool) {
@@ -111,6 +157,9 @@ pub const FONT: &str = "Segoe UI Variable Text";
 pub const ICON_FONT: &str = "Segoe Fluent Icons";
 
 pub fn bg() -> Rgba {
+    if let Some(color) = custom_bg() {
+        return rgb(color);
+    }
     if is_og() {
         return pick(rgb(0x111111), rgb(0xffffff));
     }
@@ -122,6 +171,9 @@ pub fn bg() -> Rgba {
 
 /// The solid fill of the classic header and player bar.
 pub fn bar() -> Rgba {
+    if custom_bg().is_some() {
+        return bg();
+    }
     if is_og() {
         return pick(rgb(0x111111), rgb(0xffffff));
     }
@@ -130,6 +182,9 @@ pub fn bar() -> Rgba {
 
 /// The hairline under the classic header and over the classic player.
 pub fn bar_edge() -> Rgba {
+    if custom_bg().is_some() {
+        return lift(0.14);
+    }
     if is_og() {
         return pick(rgb(0x1f1f1f), rgb(0xe5e5e5));
     }
@@ -166,19 +221,27 @@ pub fn fg_3() -> Rgba {
 
 pub fn accent() -> Rgba {
     if is_classic() {
-        return rgb(ORANGE);
+        return orange();
     }
     pick(rgb(0xf5f5f7), rgb(0x1c1c1e))
 }
 
 pub fn on_accent() -> Rgba {
     if is_classic() {
-        return rgb(0xffffff);
+        // White on most accents, dark on a very light one such as yellow or white.
+        return if luminance(accent_value()) > 0.62 {
+            rgb(0x111111)
+        } else {
+            rgb(0xffffff)
+        };
     }
     pick(rgb(0x1c1c1e), rgb(0xffffff))
 }
 
 pub fn card() -> Rgba {
+    if custom_bg().is_some() {
+        return lift(0.12);
+    }
     if is_classic() {
         return pick(rgb(0x2a2a2a), rgb(0xe5e5e5));
     }
@@ -194,6 +257,9 @@ pub fn popover() -> Rgba {
 }
 
 pub fn player() -> Rgba {
+    if custom_bg().is_some() {
+        return lift(0.06);
+    }
     if is_og() {
         return pick(rgb(0x1f1f1f), rgb(0xffffff));
     }
@@ -209,7 +275,7 @@ pub fn track() -> Rgba {
 
 pub fn track_fill() -> Rgba {
     if is_classic() {
-        return rgb(ORANGE);
+        return orange();
     }
     pick(rgba(0xffffffcc), rgba(0x000000b3))
 }

@@ -690,7 +690,17 @@ pub fn popup(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(super::popover(16., shown))
+                    .child(
+                        // The same dark panel as the equalizer and the pitch window.
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(16.))
+                            .bg(theme::player())
+                            .border_1()
+                            .border_color(theme::stroke())
+                            .shadow_lg(),
+                    )
                     .child(
                         div()
                             .px(px(4.))

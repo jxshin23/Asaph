@@ -75,6 +75,7 @@ icons!(
     "hint",
     "note",
     "more",
+    "settings",
     "check",
     "next_up",
     "playlist_add",

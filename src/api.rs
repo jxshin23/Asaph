@@ -1569,21 +1569,62 @@ impl Session {
         Err(ApiError::Format)
     }
 
-    pub fn reposted(&self) -> Option<(HashSet<u64>, HashSet<u64>)> {
-        let ids = |path: &str| -> Option<HashSet<u64>> {
-            let value: serde_json::Value = self.get(path).ok()?;
-            Some(
-                value["collection"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(serde_json::Value::as_u64)
-                    .collect(),
-            )
-        };
-        Some((
-            ids("/me/track_reposts/ids?limit=5000")?,
-            ids("/me/playlist_reposts/ids?limit=5000").unwrap_or_default(),
-        ))
+    /// Every id the account has reposted. The server hands them out in pages, so a single
+    /// request only covered the newest ones and older reposts looked like they were not reposted.
+    fn repost_ids(&self, base: &str) -> Result<HashSet<u64>, ApiError> {
+        let mut found = HashSet::new();
+        let mut offset: Option<String> = None;
+        for _ in 0..200 {
+            let mut path = format!("{base}?limit=5000&linked_partitioning=1");
+            if let Some(offset) = &offset {
+                path.push_str("&offset=");
+                path.push_str(offset);
+            }
+            let page: Page<u64> = self.get(&path)?;
+            let before = found.len();
+            found.extend(page.collection);
+            offset = next_offset(page.next_href.as_deref());
+            if offset.is_none() || found.len() == before {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// The tracks and playlists the account has reposted. The id lists are one source; the
+    /// account's own Reposts list, the one its profile shows, is read as well, so anything the
+    /// profile lists as reposted is known as reposted everywhere.
+    pub fn reposted(&self, user_id: u64) -> Option<(HashSet<u64>, HashSet<u64>)> {
+        let ids_tracks = self.repost_ids("/me/track_reposts/ids");
+        let ids_sets = self.repost_ids("/me/playlist_reposts/ids");
+        let mut known = ids_tracks.is_ok() || ids_sets.is_ok();
+        let mut tracks = ids_tracks.unwrap_or_default();
+        let mut sets = ids_sets.unwrap_or_default();
+        let mut offset: Option<String> = None;
+        for _ in 0..100 {
+            let Ok((items, next)) = self.user_tab_page(user_id, Tab::Reposts, offset.as_deref())
+            else {
+                break;
+            };
+            known = true;
+            for item in items {
+                match item.track_id {
+                    Some(track) => {
+                        tracks.insert(track);
+                    }
+                    None => {
+                        if let Some(set) = playlist_number(&item.id) {
+                            sets.insert(set);
+                        }
+                    }
+                }
+            }
+            match next {
+                Some(next) => offset = Some(next),
+                None => break,
+            }
+        }
+        known.then_some((tracks, sets))
     }
 
     pub fn repost_action(&self, item: &Item, on: bool) -> Result<Action, ApiError> {

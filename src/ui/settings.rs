@@ -7,8 +7,7 @@ use gpui::{
 use super::{Root, Updating, artwork, switch};
 use crate::i18n::ru;
 use crate::settings::{
-    AppIcon, Buttons, Lang, OnPause, Settings, Side, StatusText, Theme,
-    Timer,
+    AppIcon, BackgroundMode, Buttons, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
 };
 use crate::theme;
 
@@ -20,11 +19,9 @@ const INSET: f32 = 10.;
 const ROW: f32 = 46.;
 const PILL: f32 = 12.;
 const SLIDE: Duration = Duration::from_millis(320);
-pub const ICONS: [AppIcon; 8] = [
-    AppIcon::One,
-    AppIcon::Two,
+/// Icons 1, 2, 3 and 4 were the same picture, so only one of them is offered.
+pub const ICONS: [AppIcon; 5] = [
     AppIcon::Three,
-    AppIcon::Four,
     AppIcon::Five,
     AppIcon::Six,
     AppIcon::Seven,
@@ -36,6 +33,7 @@ pub enum Screen {
     Main,
     Discord,
     AppIcon,
+    Look,
 }
 
 fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
@@ -52,7 +50,20 @@ pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
         AppIcon::Six => include_bytes!("../../assets/appicons/6.png"),
         AppIcon::Seven => include_bytes!("../../assets/appicons/7.png"),
         AppIcon::Eight => include_bytes!("../../assets/appicons/8.png"),
+        // Never drawn from here: the picture the user added is loaded from disk.
+        AppIcon::Custom => include_bytes!("../../assets/appicons/3.png"),
     }
+}
+
+/// The picture the user added, sized for the settings tile and the header.
+pub fn custom_image(scale: f32) -> Option<std::sync::Arc<gpui::Image>> {
+    let bytes = crate::native::custom_icon_bytes()?;
+    let pixels = ((APP_ICON - 10.) * scale.clamp(1., 4.)).round() as u32;
+    let data = sharp(&bytes, pixels).unwrap_or(bytes);
+    Some(std::sync::Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        data,
+    )))
 }
 
 fn sharp(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
@@ -80,7 +91,7 @@ pub fn icon_images(scale: f32) -> Vec<[std::sync::Arc<gpui::Image>; 2]> {
 
 const ICON_SMALL: f32 = 24.;
 
-fn icon_index(icon: AppIcon) -> usize {
+pub(super) fn icon_index(icon: AppIcon) -> usize {
     ICONS.iter().position(|item| *item == icon).unwrap_or(0)
 }
 
@@ -644,6 +655,21 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 |s, v| s.theme = v,
             ),
         ),
+        nav_row(
+            "set-look",
+            (
+                "icons/image.svg",
+                tr("Colors & background", "Цвета и фон"),
+            ),
+            div()
+                .size(px(14.))
+                .rounded_full()
+                .bg(theme::orange())
+                .into_any_element(),
+            Screen::Look,
+            root,
+            cx,
+        ),
         row(
             "icons/search.svg",
             tr("Zoom", "Масштаб"),
@@ -852,7 +878,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
 
 fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let current = root.settings.app_icon;
-    let tiles = ICONS.iter().enumerate().map(|(index, &icon)| {
+    let mut tile = |index: usize, icon: AppIcon, picture: std::sync::Arc<gpui::Image>| {
         let id = SharedString::from(format!("app-icon-{index}"));
         let hover = root.fades.value(&id);
         let target = if icon == current { 1. } else { 0. };
@@ -879,8 +905,54 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 this.settings.app_icon = icon;
                 this.save_settings(cx);
             }))
-            .child(icon_image(icon, APP_ICON - 10., root))
-    });
+            .child(
+                img(picture)
+                    .size(px(APP_ICON - 10.))
+                    .rounded(px((APP_ICON - 10.) * 0.22))
+                    .flex_none(),
+            )
+            .into_any_element()
+    };
+    let mut tiles: Vec<AnyElement> = ICONS
+        .iter()
+        .enumerate()
+        .map(|(index, &icon)| tile(index, icon, root.icon_images[index][1].clone()))
+        .collect();
+    if let Some(picture) = root.custom_icon.clone() {
+        tiles.push(tile(ICONS.len(), AppIcon::Custom, picture));
+    }
+    let add_id = "app-icon-add";
+    let add_hover = root.fades.value(add_id);
+    let add_picture = root
+        .fades
+        .pressable(div().id(add_id), add_id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .h(px(42.))
+        .rounded(px(12.))
+        .bg(theme::mix(theme::glass(), theme::glass_hover(), add_hover))
+        .cursor_pointer()
+        .opacity(root.fades.dim(add_id))
+        .on_hover(root.fades.hover(add_id))
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.pick_custom_icon(window, cx)
+        }))
+        .child(
+            svg()
+                .path("icons/image.svg")
+                .size(px(18.))
+                .flex_none()
+                .text_color(theme::fg_2()),
+        )
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg())
+                .child(tr("Add picture", "Добавить картинку")),
+        );
     div()
         .flex()
         .flex_col()
@@ -900,14 +972,15 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         .gap_y(px(10.))
                         .children(tiles),
                 )
+                .child(add_picture)
                 .child(
                     div()
                         .text_size(px(12.5))
                         .line_height(px(17.))
                         .text_color(theme::fg_3())
                         .child(tr(
-                            "Used for the window, the taskbar and the tray.",
-                            "Используется для окна, панели задач и трея.",
+                            "Used for the window, the taskbar, the tray and the top-left corner. Add picture lets you choose your own PNG.",
+                            "Используется для окна, панели задач, трея и левого верхнего угла. «Добавить картинку» позволяет выбрать свой PNG.",
                         )),
                 ),
         )
@@ -915,6 +988,329 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
 }
 
 const APP_ICON: f32 = 70.;
+
+const ACCENTS: [u32; 10] = [
+    0xff5500, 0xff3b30, 0xff2d92, 0xaf52de, 0x5e5ce6, 0x0a84ff, 0x30c8d9, 0x30d158, 0xffd60a,
+    0xffffff,
+];
+const BACKGROUNDS: [u32; 10] = [
+    0x121212, 0x000000, 0x1c1c1e, 0x0d1b2a, 0x1a1033, 0x2b1214, 0x0f2a1d, 0x2a1f14, 0xf5f5f7,
+    0xffffff,
+];
+
+/// A color typed as `ff5500` or `#ff5500`.
+pub(super) fn parse_hex(text: &str) -> Option<u32> {
+    let text = text.trim().trim_start_matches('#');
+    if text.len() != 6 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(text, 16).ok()
+}
+
+/// The background picture as PNG bytes, blurred by `blur`. A blurred picture is shrunk first:
+/// it is stretched over the window anyway and blurring a small picture is much faster.
+pub fn background_png(blur: f32) -> Option<Vec<u8>> {
+    const BLUR_SIDE: u32 = 960;
+    let bytes = crate::native::background_bytes()?;
+    if blur < 0.5 {
+        return Some(bytes);
+    }
+    let mut image = image::load_from_memory(&bytes).ok()?;
+    if image.width().max(image.height()) > BLUR_SIDE {
+        image = image.resize(BLUR_SIDE, BLUR_SIDE, image::imageops::FilterType::Triangle);
+    }
+    let blurred = image::imageops::blur(&image.to_rgba8(), blur);
+    let mut out = std::io::Cursor::new(Vec::new());
+    blurred.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+fn swatches(
+    prefix: &'static str,
+    colors: &[u32],
+    current: u32,
+    set: fn(&mut Root, u32, &mut Context<Root>),
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let tiles: Vec<AnyElement> = colors
+        .iter()
+        .enumerate()
+        .map(|(index, &color)| {
+            let id = SharedString::from(format!("{prefix}-{index}"));
+            let hover = root.fades.value(&id);
+            let chosen: f32 = if (current & 0xffffff) == color { 1. } else { 0. };
+            root.fades
+                .pressable(div().id(id.clone()), &id)
+                .flex_none()
+                .size(px(32.))
+                .p(px(3.))
+                .rounded_full()
+                .border_2()
+                .border_color(theme::mix(
+                    theme::fade(theme::fg(), 0.),
+                    theme::fg(),
+                    chosen.max(hover * 0.35),
+                ))
+                .cursor_pointer()
+                .opacity(root.fades.dim(&id))
+                .on_hover(root.fades.hover(id.clone()))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set(this, color, cx)))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(gpui::rgb(color))
+                        .border_1()
+                        .border_color(theme::stroke()),
+                )
+                .into_any_element()
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .children(tiles)
+        .into_any_element()
+}
+
+fn hex_control(
+    id: &'static str,
+    input: &gpui::Entity<super::input::TextInput>,
+    color: u32,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(34.))
+                .rounded(px(10.))
+                .bg(gpui::rgb(color & 0xffffff))
+                .border_1()
+                .border_color(theme::stroke()),
+        )
+        .child(
+            super::field::field(id, input, None, root, cx)
+                .w(px(130.))
+                .h(px(34.)),
+        )
+        .into_any_element()
+}
+
+fn stepper(
+    ids: [&'static str; 2],
+    value: String,
+    actions: [fn(&mut Root, &mut Context<Root>); 2],
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let step = |id: &'static str,
+                label: &'static str,
+                action: fn(&mut Root, &mut Context<Root>),
+                cx: &mut Context<Root>| {
+        let hover = root.fades.value(id);
+        root.fades
+            .pressable(div().id(id), id)
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::fg())
+            .on_hover(root.fades.hover(id))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx)))
+            .child(label)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(step(ids[0], "\u{2212}", actions[0], cx))
+        .child(
+            div()
+                .min_w(px(48.))
+                .flex()
+                .justify_center()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg_2())
+                .child(value),
+        )
+        .child(step(ids[1], "+", actions[1], cx))
+        .into_any_element()
+}
+
+fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let look = &root.settings.appearance;
+    let accent = look.accent.unwrap_or(theme::ORANGE);
+    let accent_section = section(
+        Some(tr("Accent color", "Цвет акцента")),
+        true,
+        vec![
+            stacked(
+                tr("Color", "Цвет"),
+                swatches("accent", &ACCENTS, accent, Root::set_accent, root, cx),
+            ),
+            stacked(
+                tr("Custom color (hex)", "Свой цвет (HEX)"),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(hex_control(
+                        "accent-hex",
+                        &root.accent_input,
+                        accent,
+                        root,
+                        cx,
+                    ))
+                    .child(
+                        link(
+                            "accent-reset",
+                            tr("Reset", "Сбросить").into(),
+                            root,
+                            |this, cx| this.set_accent(theme::ORANGE, cx),
+                            false,
+                            cx,
+                        )
+                        .into_any_element(),
+                    )
+                    .into_any_element(),
+            ),
+        ],
+        Some(tr(
+            "Likes, reposts, the progress bar and everything else that is orange.",
+            "Лайки, репосты, полоса прогресса и всё остальное, что было оранжевым.",
+        )),
+        root,
+        cx,
+    );
+    let mut rows = vec![row(
+        "icons/image.svg",
+        tr("Type", "Тип"),
+        choice(
+            "set-bg-mode",
+            &[
+                (BackgroundMode::Default, tr("Default", "Обычный")),
+                (BackgroundMode::Color, tr("Color", "Цвет")),
+                (BackgroundMode::Image, tr("Picture", "Картинка")),
+            ],
+            look.background,
+            root,
+            cx,
+            |s, v| s.appearance.background = v,
+        ),
+    )];
+    let mut foot = None;
+    match look.background {
+        BackgroundMode::Default => {}
+        BackgroundMode::Color => {
+            rows.push(stacked(
+                tr("Color", "Цвет"),
+                swatches(
+                    "bg-color",
+                    &BACKGROUNDS,
+                    look.bg_color,
+                    Root::set_bg_color,
+                    root,
+                    cx,
+                ),
+            ));
+            rows.push(stacked(
+                tr("Custom color (hex)", "Свой цвет (HEX)"),
+                hex_control("bg-hex", &root.bg_input, look.bg_color, root, cx),
+            ));
+            foot = Some(tr(
+                "Text and panels adjust to the color you pick, so light colors get dark text.",
+                "Текст и панели подстраиваются под выбранный цвет: на светлом фоне текст тёмный.",
+            ));
+        }
+        BackgroundMode::Image => {
+            rows.push(row(
+                "icons/image.svg",
+                tr("Picture", "Картинка"),
+                link(
+                    "bg-pick",
+                    if root.bg_image.is_some() {
+                        tr("Change picture", "Сменить картинку").into()
+                    } else {
+                        tr("Choose picture", "Выбрать картинку").into()
+                    },
+                    root,
+                    |this, cx| this.pick_background(cx),
+                    true,
+                    cx,
+                )
+                .into_any_element(),
+            ));
+            rows.push(row(
+                "icons/set_theme.svg",
+                tr("Opacity", "Непрозрачность"),
+                stepper(
+                    ["bg-opacity-down", "bg-opacity-up"],
+                    format!("{}%", (look.bg_opacity * 100.).round() as i32),
+                    [
+                        |this, cx| this.step_bg_opacity(-0.1, cx),
+                        |this, cx| this.step_bg_opacity(0.1, cx),
+                    ],
+                    root,
+                    cx,
+                ),
+            ));
+            rows.push(row(
+                "icons/set_blur.svg",
+                tr("Blur", "Размытие"),
+                stepper(
+                    ["bg-blur-down", "bg-blur-up"],
+                    format!("{}", look.bg_blur.round() as i32),
+                    [
+                        |this, cx| this.step_bg_blur(-2., cx),
+                        |this, cx| this.step_bg_blur(2., cx),
+                    ],
+                    root,
+                    cx,
+                ),
+            ));
+            foot = Some(if root.bg_image.is_some() {
+                tr(
+                    "The picture is stretched to fill the window. PNG, JPG and WebP work.",
+                    "Картинка растягивается на всё окно. Подходят PNG, JPG и WebP.",
+                )
+            } else {
+                tr(
+                    "Choose a PNG, JPG or WebP picture. It is stretched to fill the window.",
+                    "Выберите PNG, JPG или WebP. Она растянется на всё окно.",
+                )
+            });
+        }
+    }
+    let background = section(
+        Some(tr("Background", "Фон")),
+        true,
+        rows,
+        foot,
+        root,
+        cx,
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("Colors & background", "Цвета и фон")))
+        .child(accent_section)
+        .child(background)
+        .into_any_element()
+}
 
 static PAUSED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
@@ -1352,6 +1748,7 @@ fn title(screen: Screen) -> &'static str {
         Screen::Main => tr("Settings", "Настройки"),
         Screen::Discord => "Discord",
         Screen::AppIcon => tr("App icon", "Иконка приложения"),
+        Screen::Look => tr("Colors & background", "Цвета и фон"),
     }
 }
 
@@ -1363,6 +1760,7 @@ pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         Screen::Main => main_screen(root, cx),
         Screen::Discord => discord_screen(root, cx),
         Screen::AppIcon => icon_screen(root, cx),
+        Screen::Look => look_screen(root, cx),
     };
     let offset = -f32::from(root.settings_scroll.handle.offset().y);
     let scrolled = if offset > 24. { 1. } else { 0. };
@@ -1437,6 +1835,7 @@ pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     div()
         .id("settings-panel")
         .occlude()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_settings_outside(cx)))
         .relative()
         .size_full()
         .rounded(px(RADIUS))

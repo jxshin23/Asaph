@@ -9,7 +9,15 @@ pub fn russian() -> bool {
 
 pub fn apply(settings: &Settings) {
     RUSSIAN.store(settings.general.language == Lang::Ru, Ordering::Relaxed);
-    crate::theme::set_light(settings.theme == Theme::Light);
+    let look = &settings.appearance;
+    // A background color the user picked decides on its own whether text is light or dark.
+    let custom = (look.background == BackgroundMode::Color).then_some(look.bg_color & 0xffffff);
+    crate::theme::set_accent(look.accent);
+    crate::theme::set_custom_bg(custom);
+    crate::theme::set_light(match custom {
+        Some(color) => crate::theme::luminance(color) > 0.5,
+        None => settings.theme == Theme::Light,
+    });
     crate::theme::set_classic(true);
     crate::theme::set_og(true);
     crate::eq::set(settings.equalizer.active());
@@ -61,6 +69,70 @@ pub enum AppIcon {
     Seven,
     #[serde(rename = "8")]
     Eight,
+    /// The picture the user added themselves, kept in the app's data folder.
+    #[serde(rename = "custom")]
+    Custom,
+}
+
+/// What is behind the app: the standard dark or light background, one solid color of the
+/// user's choice, or a picture of the user's choice.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BackgroundMode {
+    Color,
+    Image,
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+pub const BG_COLOR_DEFAULT: u32 = 0x121212;
+pub const BG_OPACITY_MIN: f32 = 0.1;
+pub const BG_BLUR_MAX: f32 = 20.;
+
+/// The colors of the app that the user can change.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Appearance {
+    /// The accent color as 0xRRGGBB; `None` keeps the original orange.
+    pub accent: Option<u32>,
+    pub background: BackgroundMode,
+    /// The solid background color as 0xRRGGBB, used when `background` is `Color`.
+    pub bg_color: u32,
+    /// How strongly the background picture shows, from 0.1 to 1.
+    pub bg_opacity: f32,
+    /// How blurred the background picture is, from 0 (sharp) to 20.
+    pub bg_blur: f32,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            accent: None,
+            background: BackgroundMode::Default,
+            bg_color: BG_COLOR_DEFAULT,
+            bg_opacity: 0.7,
+            bg_blur: 0.,
+        }
+    }
+}
+
+impl Appearance {
+    /// Brings values from an edited or older settings file back into their valid range.
+    fn tidy(&mut self) {
+        self.accent = self.accent.map(|color| color & 0xffffff);
+        self.bg_color &= 0xffffff;
+        self.bg_opacity = if self.bg_opacity.is_finite() {
+            self.bg_opacity.clamp(BG_OPACITY_MIN, 1.)
+        } else {
+            1.
+        };
+        self.bg_blur = if self.bg_blur.is_finite() {
+            self.bg_blur.clamp(0., BG_BLUR_MAX)
+        } else {
+            0.
+        };
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +335,7 @@ impl Default for TempoSettings {
 pub struct Settings {
     pub app_icon: AppIcon,
     pub theme: Theme,
+    pub appearance: Appearance,
     pub general: General,
     pub titlebar: Titlebar,
     pub dock: Dock,
@@ -309,6 +382,14 @@ pub fn load() -> Settings {
     settings.content = Content::Full;
     settings.dock = Dock::Wide;
     settings.content_bar = false;
+    settings.appearance.tidy();
+    // App icons 1, 2 and 4 were the same picture as 3 and are gone from the list.
+    if matches!(
+        settings.app_icon,
+        AppIcon::One | AppIcon::Two | AppIcon::Four
+    ) {
+        settings.app_icon = AppIcon::Three;
+    }
     settings
 }
 

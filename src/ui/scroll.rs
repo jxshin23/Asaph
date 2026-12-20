@@ -44,6 +44,8 @@ pub struct Smooth {
     auto: Rc<Cell<Option<Auto>>>,
     /// Where on the scrollbar thumb it was grabbed, while it is being dragged.
     drag: Rc<Cell<Option<f32>>>,
+    /// The page and window heights the scrollbar last drew with, to notice when they change.
+    seen: Rc<Cell<(f32, f32)>>,
 }
 
 impl Smooth {
@@ -52,15 +54,23 @@ impl Smooth {
         let handle = self.handle.clone();
         let target = self.target.clone();
         let drag = self.drag.clone();
+        let seen = self.seen.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let max = f32::from(handle.max_offset().y).max(0.);
+                let view = f32::from(handle.bounds().size.height).max(1.);
+                // The page is measured while it is laid out, so the first frame often still sees
+                // a height of zero and nothing asks for another one. Draw once more whenever the
+                // measured sizes change, so the bar shows up without needing a click or a scroll.
+                let size = (max.round(), view.round());
+                if seen.replace(size) != size {
+                    window.request_animation_frame();
+                }
                 if max < 1. {
                     drag.set(None);
                     return;
                 }
-                let view = f32::from(handle.bounds().size.height).max(1.);
                 let track = f32::from(bounds.size.height).max(1.);
                 let thumb = (track * view / (view + max)).clamp(BAR_MIN.min(track), track);
                 let free = (track - thumb).max(1.);

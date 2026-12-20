@@ -114,6 +114,8 @@ fn render_default(
 // header has no big empty stretch after Upload and Likes.
 const OG_SEARCH: f32 = 347.;
 const OG_SEARCH_MAX: f32 = 900.;
+// In a narrow window the search field may shrink this far so the rest of the header fits.
+const OG_SEARCH_COMPACT: f32 = 150.;
 
 fn og_tab(
     id: &'static str,
@@ -211,7 +213,7 @@ fn og_window_action(
         .child(crate::i18n::tr(label))
 }
 
-fn og_search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+fn og_search(root: &Root, min_width: f32, cx: &mut Context<Root>) -> impl IntoElement {
     let hovered = root.field_hovered.clone();
     let fade = root.fades.hover("search");
     let focus = root.search_input.read(cx).focus_handle().clone();
@@ -226,7 +228,7 @@ fn og_search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .items_center()
         .gap(px(8.))
         .flex_1()
-        .min_w(px(OG_SEARCH))
+        .min_w(px(min_width))
         .max_w(px(OG_SEARCH_MAX))
         .h(px(36.))
         .px(px(12.))
@@ -271,9 +273,23 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
     };
     let in_library = matches!(page, Page::Library(_));
     let signed = account.signed_in;
+    // The header has fixed-size parts, so a narrow window used to push them over each other.
+    // Instead the search field gives up width first, then Upload, then Likes, and the gaps shrink.
+    let width = f32::from(window.viewport_size().width);
+    let search_min = if width >= 1340. { OG_SEARCH } else { OG_SEARCH_COMPACT };
+    let show_upload = width >= 1150.;
+    let show_likes_link = width >= 960.;
+    let gap = if width >= 1340. {
+        24.
+    } else if width >= 1000. {
+        16.
+    } else {
+        10.
+    };
 
     let mut nav = div()
         .flex()
+        .flex_none()
         .items_center()
         .h_full()
         .gap(px(4.))
@@ -308,19 +324,22 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
 
     let mut links = div()
         .flex()
+        .flex_none()
         .items_center()
         .h_full()
-        .gap(px(24.))
+        .gap(px(gap))
         // A little extra room after the search field moves Upload (and Likes) to the right.
-        .pl(px(16.))
-        .child(og_window_action(
-            "og-upload",
-            "Upload",
-            root,
-            cx,
-            |this, window, cx| this.open_upload(window, cx),
-        ));
-    if root.signed_in_now() && root.settings.titlebar.show_likes {
+        .pl(px(if width >= 1000. { 16. } else { 0. }))
+        .when(show_upload, |el| {
+            el.child(og_window_action(
+                "og-upload",
+                "Upload",
+                root,
+                cx,
+                |this, window, cx| this.open_upload(window, cx),
+            ))
+        });
+    if show_likes_link && root.signed_in_now() && root.settings.titlebar.show_likes {
         links = links.child(og_action(
             "og-likes",
             "Likes",
@@ -332,7 +351,7 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
     }
 
     let cluster = if !signed {
-        div().flex().items_center().child(
+        div().flex().flex_none().items_center().child(
             fades
                 .pressable(div().id("sign-in"), "sign-in")
                 .flex()
@@ -406,10 +425,11 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
             );
         div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(8.))
             .child(
-                round_button("og-more", "icons/more.svg", fades)
+                round_button("og-more", "icons/settings.svg", fades)
                     .on_hover(fades.hover("og-more"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
             )
@@ -506,15 +526,13 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
                         .h_full()
                         .flex()
                         .items_center()
-                        .gap(px(24.))
+                        .gap(px(gap))
                         .when(back, |el| el.child(back_button(true, fades, cx)))
                         .when(root.settings.titlebar.show_logo, |el| {
-                            el.child(
-                                icon("icons/logo.svg", 32.).text_color(theme::icon_hover()),
-                            )
+                            el.child(app_logo(root, 32.))
                         })
                         .child(nav)
-                        .child(og_search(root, cx))
+                        .child(og_search(root, search_min, cx))
                         .child(links)
                         .children(update(root, cx))
                         .child(cluster),
@@ -522,6 +540,20 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
         )
         .children(after)
         .into_any_element()
+}
+
+/// The logo in the header: the app icon chosen in the settings.
+fn app_logo(root: &Root, size: f32) -> AnyElement {
+    match root.app_icon_image() {
+        Some(image) => img(image)
+            .size(px(size))
+            .rounded(px(size * 0.22))
+            .flex_none()
+            .into_any_element(),
+        None => icon("icons/logo.svg", size)
+            .text_color(theme::icon_hover())
+            .into_any_element(),
+    }
 }
 
 fn icon(path: &'static str, size: f32) -> gpui::Svg {

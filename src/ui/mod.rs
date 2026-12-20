@@ -454,10 +454,20 @@ pub struct Root {
     updating: Updating,
     checked_at: Option<std::time::Instant>,
     settings_open: bool,
+    /// When a click outside the settings box last closed it.
+    settings_closed_at: Option<Instant>,
     settings_screen: settings::Screen,
     rpc_details: gpui::Entity<input::TextInput>,
     rpc_state: gpui::Entity<input::TextInput>,
     icon_images: Vec<[Arc<gpui::Image>; 2]>,
+    /// The picture the user added as the app icon, if any.
+    custom_icon: Option<Arc<gpui::Image>>,
+    /// The picture chosen as the app background, already blurred as the settings ask.
+    bg_image: Option<Arc<gpui::Image>>,
+    /// Bumped on every reload of the background so a slow, older one never replaces a newer one.
+    bg_gen: u64,
+    accent_input: gpui::Entity<input::TextInput>,
+    bg_input: gpui::Entity<input::TextInput>,
     fetched: HashMap<Page, Instant>,
     refreshing: Option<Page>,
     zoom: f32,
@@ -687,6 +697,7 @@ impl Root {
             updating: Updating::Idle,
             checked_at: None,
             settings_open: false,
+            settings_closed_at: None,
             status_at: Instant::now(),
             lyrics_open: false,
             lyrics: HashMap::new(),
@@ -700,6 +711,11 @@ impl Root {
             rpc_state: cx
                 .new(|cx| input::TextInput::new("{artist}", crate::settings::TEMPLATE_MAX, cx)),
             icon_images: settings::icon_images(window.scale_factor()),
+            custom_icon: settings::custom_image(window.scale_factor()),
+            bg_image: None,
+            bg_gen: 0,
+            accent_input: cx.new(|cx| input::TextInput::new("ff5500", 7, cx)),
+            bg_input: cx.new(|cx| input::TextInput::new("121212", 7, cx)),
             fetched: HashMap::new(),
             refreshing: None,
             zoom,
@@ -772,6 +788,7 @@ impl Root {
             .to_string();
         root.width_input
             .update(cx, |input, cx| input.set_text(&width, cx));
+        root.refresh_background(cx);
         let handle = cx.entity().downgrade();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && window.focused(cx).is_none() {
@@ -989,6 +1006,7 @@ impl Root {
             _ => {
                 self.refresh_liked(cx);
                 self.refresh_followings(cx);
+                self.load_reposts(cx);
                 self.reload(page, cx);
             }
         }
@@ -2788,6 +2806,9 @@ impl Root {
         }
         let session = self.session.clone();
         let origin = session.clone();
+        // The page this request continues from. If the list was reloaded meanwhile, its cursor
+        // is different and this late answer must not be added to the fresh list.
+        let requested = next.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -2804,6 +2825,11 @@ impl Root {
                 else {
                     return;
                 };
+                if view.next.as_ref() != Some(&requested) {
+                    // The list was reloaded or moved on while this page was loading: these are
+                    // older likes that belong further down, not right after the first page.
+                    return;
+                }
                 view.more = false;
                 let Ok((items, next)) = result else {
                     // Stop here instead of retrying on every frame.
@@ -3713,6 +3739,20 @@ impl Root {
                 .detach();
         }
         self.sync_permalink(cx);
+        let typed_accent = settings::parse_hex(self.accent_input.read(cx).text());
+        if let Some(color) = typed_accent
+            && self.settings.appearance.accent.unwrap_or(theme::ORANGE) != color
+        {
+            self.settings.appearance.accent = (color != theme::ORANGE).then_some(color);
+            self.save_settings(cx);
+        }
+        let typed_bg = settings::parse_hex(self.bg_input.read(cx).text());
+        if let Some(color) = typed_bg
+            && self.settings.appearance.bg_color != color
+        {
+            self.settings.appearance.bg_color = color;
+            self.save_settings(cx);
+        }
         let typed = self.width_input.read(cx).text().trim().parse::<u32>().ok();
         if let Some(width) = typed.filter(|width| {
             (crate::settings::CONTENT_MIN..=crate::settings::CONTENT_MAX).contains(width)
@@ -3759,11 +3799,208 @@ impl Root {
         });
     }
 
+    /// The picture of the chosen app icon, for the logo in the top left corner.
+    fn app_icon_image(&self) -> Option<Arc<gpui::Image>> {
+        match self.settings.app_icon {
+            crate::settings::AppIcon::Custom => self.custom_icon.clone(),
+            icon => self
+                .icon_images
+                .get(settings::icon_index(icon))
+                .map(|pair| pair[1].clone()),
+        }
+    }
+
+    /// Opens the file picker, stores the chosen picture as the app icon and applies it to the
+    /// window, the taskbar, the tray and the logo in the header.
+    fn pick_custom_icon(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let scale = window.scale_factor();
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let saved = cx
+                .background_executor()
+                .spawn(async move { crate::native::save_custom_icon(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !saved {
+                    crate::native::warn(
+                        "Could not use that picture. Choose a PNG, JPG or WebP image.",
+                        "Не удалось использовать эту картинку. Выберите PNG, JPG или WebP.",
+                    );
+                    return;
+                }
+                let was_custom = this.settings.app_icon == crate::settings::AppIcon::Custom;
+                this.custom_icon = settings::custom_image(scale);
+                this.settings.app_icon = crate::settings::AppIcon::Custom;
+                this.save_settings(cx);
+                if was_custom {
+                    // The setting did not change, but the picture did.
+                    if let Some(hwnd) = this.hwnd {
+                        crate::native::set_icon(hwnd, crate::settings::AppIcon::Custom);
+                    }
+                    if let Some(tray) = this.tray.as_mut() {
+                        tray.refresh(&this.settings);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Loads the background picture (and blurs it) off the UI thread. Only the newest request
+    /// is kept when several run at once.
+    fn refresh_background(&mut self, cx: &mut Context<Self>) {
+        self.bg_gen = self.bg_gen.wrapping_add(1);
+        let generation = self.bg_gen;
+        let blur = self.settings.appearance.bg_blur;
+        cx.spawn(async move |this, cx| {
+            let bytes = cx
+                .background_executor()
+                .spawn(async move { settings::background_png(blur) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.bg_gen != generation {
+                    return;
+                }
+                this.bg_image = bytes.map(|bytes| {
+                    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the file picker and uses the chosen picture as the app background.
+    fn pick_background(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let saved = cx
+                .background_executor()
+                .spawn(async move { crate::native::save_background(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !saved {
+                    crate::native::warn(
+                        "Could not use that picture. Choose a PNG, JPG or WebP image.",
+                        "Не удалось использовать эту картинку. Выберите PNG, JPG или WebP.",
+                    );
+                    return;
+                }
+                this.settings.appearance.background = crate::settings::BackgroundMode::Image;
+                this.save_settings(cx);
+                this.refresh_background(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn step_bg_opacity(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let look = &mut self.settings.appearance;
+        look.bg_opacity = (((look.bg_opacity + delta) * 100.).round() / 100.)
+            .clamp(crate::settings::BG_OPACITY_MIN, 1.);
+        self.save_settings(cx);
+    }
+
+    fn step_bg_blur(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let look = &mut self.settings.appearance;
+        let blur = (look.bg_blur + delta).clamp(0., crate::settings::BG_BLUR_MAX);
+        if blur == look.bg_blur {
+            return;
+        }
+        look.bg_blur = blur;
+        self.save_settings(cx);
+        self.refresh_background(cx);
+    }
+
+    fn set_accent(&mut self, color: u32, cx: &mut Context<Self>) {
+        let color = color & 0xffffff;
+        self.settings.appearance.accent = (color != theme::ORANGE).then_some(color);
+        let text = format!("{color:06x}");
+        self.accent_input
+            .update(cx, |input, cx| input.set_text(&text, cx));
+        self.save_settings(cx);
+    }
+
+    fn set_bg_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        let color = color & 0xffffff;
+        self.settings.appearance.bg_color = color;
+        let text = format!("{color:06x}");
+        self.bg_input
+            .update(cx, |input, cx| input.set_text(&text, cx));
+        self.save_settings(cx);
+    }
+
+    /// Shows the current colors in the two hex boxes whenever they are not being typed in.
+    fn settle_color_inputs(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let look = &self.settings.appearance;
+        let accent = format!("{:06x}", look.accent.unwrap_or(theme::ORANGE) & 0xffffff);
+        let background = format!("{:06x}", look.bg_color & 0xffffff);
+        for (input, shown) in [
+            (self.accent_input.clone(), accent),
+            (self.bg_input.clone(), background),
+        ] {
+            let current = input.read(cx);
+            if current.focus_handle().is_focused(window) {
+                continue;
+            }
+            if current.text().trim().trim_start_matches('#').to_lowercase() != shown {
+                input.update(cx, |input, cx| input.set_text(&shown, cx));
+            }
+        }
+    }
+
     fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        // Clicking the gear while the box is open also counts as a click outside it, which closes
+        // the box on mouse down. Without this the click that follows would open it again.
+        if !self.settings_open
+            && self
+                .settings_closed_at
+                .take()
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
         self.settings_open = !self.settings_open;
         if !self.settings_open {
             self.settings_screen = settings::Screen::Main;
         }
+        cx.notify();
+    }
+
+    /// Closes the settings box when the mouse is pressed anywhere outside it.
+    fn close_settings_outside(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open {
+            return;
+        }
+        self.settings_open = false;
+        self.settings_screen = settings::Screen::Main;
+        self.settings_closed_at = Some(Instant::now());
         cx.notify();
     }
 
@@ -3776,6 +4013,8 @@ impl Root {
             &self.people_filter,
             &self.library_filter,
             &self.width_input,
+            &self.accent_input,
+            &self.bg_input,
             &self.comment.input,
         ]
         .into_iter()
@@ -4227,6 +4466,7 @@ impl Render for Root {
         let width = f32::from(window.viewport_size().width);
         self.viewport = width;
         self.settle_width_input(window, cx);
+        self.settle_color_inputs(window, cx);
         self.sync_inputs(cx);
         let target = if self.settings_open { 1. } else { 0. };
         self.fades
@@ -4249,6 +4489,19 @@ impl Render for Root {
             avatar: self.image(self.library.avatar.as_ref(), 32.),
             menu: self.profile_menu,
         };
+        let background = (self.settings.appearance.background
+            == crate::settings::BackgroundMode::Image)
+            .then(|| self.bg_image.clone())
+            .flatten()
+            .map(|picture| {
+                // Stretched over the whole window, whatever the shape of the picture.
+                img(picture)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill)
+                    .opacity(self.settings.appearance.bg_opacity)
+            });
         div()
             .key_context("Player")
             .track_focus(&self.focus)
@@ -4273,6 +4526,7 @@ impl Render for Root {
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_size(px(14.))
             .line_height(px(20.))
+            .children(background)
             .child(outside_clicks(cx))
             .on_mouse_down(
                 gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
@@ -4525,7 +4779,8 @@ pub fn popover(radius: f32, shown: f32) -> gpui::AnyElement {
         .absolute()
         .inset_0()
         .rounded(px(radius))
-        .bg(theme::popover())
+        // The same dark panel as the equalizer, the pitch window and the messages.
+        .bg(theme::player())
         .border_1()
         .border_color(theme::stroke())
         .shadow_lg()

@@ -75,15 +75,15 @@ impl Root {
     }
 
     pub(super) fn load_reposts(&mut self, cx: &mut Context<Self>) {
-        if self.library.user_id.is_none() {
+        let Some(user) = self.library.user_id else {
             return;
-        }
+        };
         let session = self.session.clone();
         let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
-                .spawn(async move { session.reposted() })
+                .spawn(async move { session.reposted(user) })
                 .await;
             if let Some((tracks, sets)) = found {
                 this.update(cx, |this, cx| {

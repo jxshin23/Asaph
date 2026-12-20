@@ -331,7 +331,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     "icons/heart.svg"
                 },
                 HEART,
-                liked.then(|| gpui::rgb(theme::ORANGE)),
+                liked.then(|| theme::orange()),
                 &root.fades,
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_like(window, cx))),
