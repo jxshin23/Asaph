@@ -1339,6 +1339,19 @@ fn likers_line(
                     this.open(Page::People(People::Likers, track), cx)
                 }))
                 .child(match (crate::i18n::ru(), others) {
+                    (false, n) if crate::settings::lang() != crate::settings::Lang::En => {
+                        let pt = crate::settings::lang() == crate::settings::Lang::PtBr;
+                        match (pt, n) {
+                            (true, 0) => "curtiu esta faixa.".to_owned(),
+                            (true, 1) => "e mais 1 pessoa curtiu esta faixa.".to_owned(),
+                            (true, n) => format!("e mais {} pessoas curtiram esta faixa.", compact(n)),
+                            (false, 0) => "le gusta esta canción.".to_owned(),
+                            (false, 1) => "y a 1 persona más le gusta esta canción.".to_owned(),
+                            (false, n) => {
+                                format!("y a {} personas más les gusta esta canción.", compact(n))
+                            }
+                        }
+                    }
                     (false, 0) => "likes this track.".to_owned(),
                     (false, 1) => "and 1 other like this track.".to_owned(),
                     (false, n) => format!("and {} others like this track.", compact(n)),
@@ -2959,11 +2972,28 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         return body;
     };
     let owner = view.owner.clone().unwrap_or_default();
+    let lang_other = crate::settings::lang() != crate::settings::Lang::En;
     let title = match (crate::i18n::ru(), view.kind) {
         (true, People::Likes) => format!("Лайки {owner}"),
         (true, People::Following) => format!("Подписки {owner}"),
         (true, People::Followers) => format!("Подписчики {owner}"),
         (true, People::Likers) => format!("Кому нравится {owner}"),
+        (false, People::Likes) if lang_other => format!(
+            "{} {owner}",
+            crate::i18n::other("Curtidas de", "Me gusta de", "Likes by")
+        ),
+        (false, People::Following) if lang_other => format!(
+            "{} {owner}",
+            crate::i18n::other("Seguidos por", "Seguidos por", "Followed by")
+        ),
+        (false, People::Followers) if lang_other => format!(
+            "{} {owner}",
+            crate::i18n::other("Seguidores de", "Seguidores de", "Followers of")
+        ),
+        (false, People::Likers) if lang_other => format!(
+            "{} {owner}",
+            crate::i18n::other("Curtidas em", "Me gusta en", "Likes on")
+        ),
         (false, People::Likes) => format!("Likes by {owner}"),
         (false, People::Following) => format!("Followed by {owner}"),
         (false, People::Followers) => format!("Followers of {owner}"),

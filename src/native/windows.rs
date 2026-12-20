@@ -82,7 +82,7 @@ pub fn protect(hwnd: isize, on: bool) -> bool {
 }
 
 pub fn warn(en: &str, ru: &str) {
-    let text = windows::core::HSTRING::from(if crate::settings::russian() { ru } else { en });
+    let text = windows::core::HSTRING::from(crate::i18n::pick(en, ru));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
         let _ = MessageBoxW(None, &text, windows::core::w!("Auralis"), MB_ICONWARNING);

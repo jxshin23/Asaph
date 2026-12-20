@@ -1168,10 +1168,11 @@ fn window_controls(window: &Window, fades: &Fades, mac: bool, left: bool) -> Any
     } else {
         "\u{E922}"
     };
+    let font = control_font(window);
     let mut buttons = vec![
-        window_control("minimize", "\u{E921}", WindowControlArea::Min, fades),
-        window_control("maximize", maximize, WindowControlArea::Max, fades),
-        window_control("close", "\u{E8BB}", WindowControlArea::Close, fades),
+        window_control("minimize", "\u{E921}", WindowControlArea::Min, font, fades),
+        window_control("maximize", maximize, WindowControlArea::Max, font, fades),
+        window_control("close", "\u{E8BB}", WindowControlArea::Close, font, fades),
     ];
     if left {
         buttons.reverse();
@@ -1186,10 +1187,28 @@ fn window_controls(window: &Window, fades: &Fades, mac: bool, left: bool) -> Any
         .into_any_element()
 }
 
+/// Windows 11 ships "Segoe Fluent Icons"; Windows 10 only has "Segoe MDL2 Assets", which uses the
+/// same code points. Without this the buttons are blank on Windows 10.
+fn control_font(window: &Window) -> &'static str {
+    static FONT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let names = window.text_system().all_font_names();
+        let has = |wanted: &str| names.iter().any(|name| name.eq_ignore_ascii_case(wanted));
+        if has(theme::ICON_FONT) {
+            theme::ICON_FONT
+        } else if has("Segoe MDL2 Assets") {
+            "Segoe MDL2 Assets"
+        } else {
+            theme::ICON_FONT
+        }
+    })
+}
+
 fn window_control(
     id: &'static str,
     glyph: &'static str,
     area: WindowControlArea,
+    font: &'static str,
     fades: &Fades,
 ) -> AnyElement {
     let hover = fades.value(id);
@@ -1206,7 +1225,7 @@ fn window_control(
         .flex()
         .items_center()
         .justify_center()
-        .font_family(theme::ICON_FONT)
+        .font_family(font)
         .text_size(px(10.))
         .text_color(color)
         .window_control_area(area)

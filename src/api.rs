@@ -2226,6 +2226,46 @@ fn fetch_cover(url: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Saves a track's cover as a PNG file, from the largest picture SoundCloud serves.
+pub fn save_cover_png(url: &str, path: &Path) -> Result<(), ApiError> {
+    let candidates = [
+        url.replace("-t300x300.", "-original."),
+        url.replace("-t300x300.", "-t500x500."),
+        url.to_owned(),
+    ];
+    for url in candidates {
+        if !allowed_image_host(&url) {
+            continue;
+        }
+        let Ok(mut response) = http::agent().get(&url).call() else {
+            continue;
+        };
+        let Ok(bytes) = response
+            .body_mut()
+            .with_config()
+            .limit(20 * 1024 * 1024)
+            .read_to_vec()
+        else {
+            continue;
+        };
+        let Some(picture) = crate::thumb::decode(&bytes) else {
+            continue;
+        };
+        let png = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            bytes
+        } else {
+            let mut out = std::io::Cursor::new(Vec::new());
+            picture
+                .into_rgba8()
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|_| ApiError::Format)?;
+            out.into_inner()
+        };
+        return std::fs::write(path, png).map_err(|_| ApiError::Format);
+    }
+    Err(ApiError::Network)
+}
+
 fn pick_transcoding(transcodings: Vec<RawTranscoding>) -> Option<RawTranscoding> {
     transcodings
         .into_iter()

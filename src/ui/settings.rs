@@ -5,7 +5,6 @@ use gpui::{
 };
 
 use super::{Root, Updating, artwork, switch};
-use crate::i18n::ru;
 use crate::settings::{
     AppIcon, BackgroundMode, Buttons, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
 };
@@ -37,7 +36,11 @@ pub enum Screen {
 }
 
 fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
-    if ru() { ru_text } else { en }
+    match crate::settings::lang() {
+        Lang::En => en,
+        Lang::Ru => ru_text,
+        Lang::PtBr | Lang::EsLa => crate::i18n::tr(en),
+    }
 }
 
 pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
@@ -560,7 +563,12 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 tr("Language", "Язык"),
                 choice(
                     "set-lang",
-                    &[(Lang::En, "English"), (Lang::Ru, "Русский")],
+                    &[
+                        (Lang::En, "English"),
+                        (Lang::Ru, "Русский"),
+                        (Lang::PtBr, "Português (BR)"),
+                        (Lang::EsLa, "Español (LA)"),
+                    ],
                     s.general.language,
                     root,
                     cx,

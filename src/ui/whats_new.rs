@@ -67,7 +67,11 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     let version = if crate::i18n::ru() {
         format!("Версия {}", notes.version)
     } else {
-        format!("Version {}", notes.version)
+        format!(
+            "{} {}",
+            crate::i18n::other("Versão", "Versión", "Version"),
+            notes.version
+        )
     };
     let body = notes.lines.iter().map(|line| match line {
         Line::Heading(text) => div()

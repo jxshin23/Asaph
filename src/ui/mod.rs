@@ -507,7 +507,7 @@ pub struct Root {
     playlist_kind: Owned,
     likes_query: String,
     people_query: String,
-    placeholders: Option<bool>,
+    placeholders: Option<u8>,
     field_hovered: Rc<Cell<bool>>,
 }
 
@@ -3640,7 +3640,14 @@ impl Root {
             }
             let os = crate::native::OS_NAME;
             crate::native::warn(
-                &format!("{os} could not change streamer mode. Check your capture before sharing."),
+                &format!(
+                    "{os} {}",
+                    crate::i18n::other(
+                        "não foi possível alterar o modo streamer. Confira a captura antes de compartilhar.",
+                        "no se pudo cambiar el modo streamer. Revisa la captura antes de compartir.",
+                        "could not change streamer mode. Check your capture before sharing.",
+                    )
+                ),
                 &format!(
                     "{os} не удалось изменить режим стримера. Проверьте захват перед трансляцией."
                 ),
@@ -3777,7 +3784,7 @@ impl Root {
         if query != self.library_query {
             self.library_query = query.to_owned();
         }
-        let russian = crate::i18n::ru();
+        let russian = crate::settings::lang_id();
         if self.placeholders == Some(russian) {
             return;
         }
@@ -4703,6 +4710,29 @@ pub fn ago(iso: &str) -> String {
             _ => forms[2],
         };
         return format!("{value} {form} назад");
+    }
+    match crate::settings::lang() {
+        crate::settings::Lang::PtBr => {
+            let (one, many) = match unit {
+                "minute" => ("minuto", "minutos"),
+                "hour" => ("hora", "horas"),
+                "day" => ("dia", "dias"),
+                "month" => ("mês", "meses"),
+                _ => ("ano", "anos"),
+            };
+            return format!("há {value} {}", if value == 1 { one } else { many });
+        }
+        crate::settings::Lang::EsLa => {
+            let (one, many) = match unit {
+                "minute" => ("minuto", "minutos"),
+                "hour" => ("hora", "horas"),
+                "day" => ("día", "días"),
+                "month" => ("mes", "meses"),
+                _ => ("año", "años"),
+            };
+            return format!("hace {value} {}", if value == 1 { one } else { many });
+        }
+        _ => {}
     }
     let plural = if value == 1 { "" } else { "s" };
     format!("{value} {unit}{plural} ago")

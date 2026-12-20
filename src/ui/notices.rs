@@ -39,7 +39,13 @@ fn date(iso: &str) -> String {
     let part = |range: std::ops::Range<usize>| iso.get(range)?.parse::<usize>().ok();
     match (part(0..4), part(5..7), part(8..10)) {
         (Some(year), Some(month), Some(day)) if (1..=12).contains(&month) => {
-            format!("{day} {} {year}", crate::i18n::tr(MONTHS[month - 1]))
+            let month = crate::i18n::tr(MONTHS[month - 1]);
+            match crate::settings::lang() {
+                crate::settings::Lang::PtBr | crate::settings::Lang::EsLa => {
+                    format!("{day} de {month} de {year}")
+                }
+                _ => format!("{day} {month} {year}"),
+            }
         }
         _ => relative,
     }
@@ -55,12 +61,12 @@ fn action(notice: &Notification) -> String {
             if crate::i18n::ru() {
                 "плейлист"
             } else {
-                "playlist"
+                crate::i18n::other("playlist", "lista", "playlist")
             }
         } else if crate::i18n::ru() {
             "трек"
         } else {
-            "track"
+            crate::i18n::other("faixa", "canción", "track")
         }
     };
     let title = notice
@@ -80,6 +86,38 @@ fn action(notice: &Notification) -> String {
             ),
             Notice::Mention => format!("упомянул(а) вас: \u{ab}{}\u{bb}", notice.body),
         },
+        _ if matches!(
+            crate::settings::lang(),
+            crate::settings::Lang::PtBr | crate::settings::Lang::EsLa
+        ) =>
+        {
+            let pt = crate::settings::lang() == crate::settings::Lang::PtBr;
+            match notice.kind {
+                Notice::Follow => crate::i18n::tr("started following you").to_owned(),
+                Notice::Like if pt => {
+                    format!("curtiu sua {} \u{201c}{title}\u{201d}", noun(notice))
+                }
+                Notice::Like => format!("le gustó tu {} \u{201c}{title}\u{201d}", noun(notice)),
+                Notice::Repost if pt => {
+                    format!("repostou sua {} \u{201c}{title}\u{201d}", noun(notice))
+                }
+                Notice::Repost => {
+                    format!("republicó tu {} \u{201c}{title}\u{201d}", noun(notice))
+                }
+                Notice::Comment if pt => format!(
+                    "comentou \u{201c}{}\u{201d} na sua faixa",
+                    notice.body
+                ),
+                Notice::Comment => format!(
+                    "comentó \u{201c}{}\u{201d} en tu canción",
+                    notice.body
+                ),
+                Notice::Mention if pt => {
+                    format!("mencionou você: \u{201c}{}\u{201d}", notice.body)
+                }
+                Notice::Mention => format!("te mencionó: \u{201c}{}\u{201d}", notice.body),
+            }
+        }
         Notice::Like => format!("liked your {} \u{201c}{title}\u{201d}", noun(notice)),
         Notice::Repost => format!("reposted your {} \u{201c}{title}\u{201d}", noun(notice)),
         Notice::Comment => format!("commented \u{201c}{}\u{201d} on your track", notice.body),

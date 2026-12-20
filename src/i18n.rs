@@ -1,7 +1,42 @@
+mod es_la;
+mod pt_br;
+
+use crate::settings::Lang;
+
 pub fn tr(text: &'static str) -> &'static str {
-    if !crate::settings::russian() {
-        return text;
+    match crate::settings::lang() {
+        Lang::En => text,
+        Lang::Ru => russian(text),
+        Lang::PtBr => pt_br::text(text).unwrap_or(text),
+        Lang::EsLa => es_la::text(text).unwrap_or(text),
     }
+}
+
+/// For messages written once in English and once in Russian: Russian gets its own line, and
+/// Portuguese and Spanish are looked up by the English text, falling back to English.
+pub fn pick<'a>(en: &'a str, ru: &'a str) -> &'a str {
+    match crate::settings::lang() {
+        Lang::En => en,
+        Lang::Ru => ru,
+        Lang::PtBr => pt_br::text(en).unwrap_or(en),
+        Lang::EsLa => es_la::text(en).unwrap_or(en),
+    }
+}
+
+/// A line of text in the current language, for strings that carry a number or a name.
+pub fn other(pt: &'static str, es: &'static str, en: &'static str) -> &'static str {
+    match crate::settings::lang() {
+        Lang::PtBr => pt,
+        Lang::EsLa => es,
+        _ => en,
+    }
+}
+
+pub fn cover_label() -> &'static str {
+    tr("Download cover")
+}
+
+fn russian(text: &'static str) -> &'static str {
     match text {
         "Remove from playlist" => "Убрать из плейлиста",
         "Check the field" => "Проверьте поле",
@@ -320,6 +355,8 @@ pub fn tr(text: &'static str) -> &'static str {
         "Reply" => "Ответить",
         "What's new" => "Что нового",
         "Got it" => "Понятно",
+        "Download cover" => "Скачать обложку",
+        "Upload" => "Загрузить",
         _ => text,
     }
 }
@@ -341,6 +378,11 @@ pub fn noun(count: u64, plural: &'static str) -> &'static str {
         "people" => ("person", ["человек", "человека", "человек"]),
         _ => (plural, [plural, plural, plural]),
     };
+    match crate::settings::lang() {
+        Lang::PtBr => return pt_br::noun(count, plural).unwrap_or(if count == 1 { one } else { plural }),
+        Lang::EsLa => return es_la::noun(count, plural).unwrap_or(if count == 1 { one } else { plural }),
+        _ => {}
+    }
     if !ru() {
         return if count == 1 { one } else { plural };
     }
@@ -352,6 +394,11 @@ pub fn noun(count: u64, plural: &'static str) -> &'static str {
 }
 
 pub fn shelf(title: &str) -> String {
+    match crate::settings::lang() {
+        Lang::PtBr => return pt_br::shelf(title),
+        Lang::EsLa => return es_la::shelf(title),
+        _ => {}
+    }
     if !ru() {
         return title.to_owned();
     }

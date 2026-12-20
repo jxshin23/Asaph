@@ -490,7 +490,12 @@ pub fn card(
                         .child(if crate::i18n::ru() {
                             format!("Все треки ({})", set.count)
                         } else {
-                            format!("View {} tracks", set.count)
+                            format!(
+                                "{} {} {}",
+                                crate::i18n::other("Ver", "Ver", "View"),
+                                set.count,
+                                crate::i18n::other("faixas", "canciones", "tracks")
+                            )
                         }),
                 ),
             );

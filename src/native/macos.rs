@@ -114,7 +114,7 @@ pub fn protect(view: isize, on: bool) -> bool {
 /// the app is in the background, where the Dock icon bounces once to point at it. Some callers
 /// run on background threads, so it opens afterwards on the main thread.
 pub fn warn(en: &str, ru: &str) {
-    let text = String::from(if crate::settings::russian() { ru } else { en });
+    let text = String::from(crate::i18n::pick(en, ru));
     DispatchQueue::main().exec_async(move || {
         GPUI.with(|gpui| {
             let Some(cx) = gpui.get() else {

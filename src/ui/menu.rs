@@ -33,6 +33,7 @@ enum Entry {
     Playlist,
     Station,
     Download,
+    Cover,
     Edit,
     Remove,
 }
@@ -363,6 +364,32 @@ impl Root {
         .detach();
     }
 
+    /// Asks where to save, then saves the track's cover there as a PNG picture.
+    fn download_cover(&mut self, item: Item, cx: &mut Context<Self>) {
+        let Some(url) = item.artwork.clone() else {
+            return;
+        };
+        let name = crate::download::cover_file_name(&item.subtitle, &item.title);
+        let chosen = cx.prompt_for_new_path(&crate::download::start_dir(), Some(name.as_str()));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            let path = crate::download::with_png_extension(path);
+            let saved = cx
+                .background_executor()
+                .spawn(async move { api::save_cover_png(&url, &path) })
+                .await;
+            if saved.is_err() {
+                crate::native::warn(
+                    "Couldn't download this cover. Check your connection and try again.",
+                    "Не удалось скачать обложку. Проверьте соединение и попробуйте снова.",
+                );
+            }
+        })
+        .detach();
+    }
+
     fn run_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.as_mut() else {
             return;
@@ -394,6 +421,7 @@ impl Root {
             Entry::Next => self.play_next(item, cx),
             Entry::Station => self.open_station(&item, cx),
             Entry::Download => self.download_track(item, cx),
+            Entry::Cover => self.download_cover(item, cx),
             Entry::Edit => match item.track_id {
                 Some(track) => self.edit_track(track, window, cx),
                 None => {
@@ -498,6 +526,14 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             Entry::Download,
             "icons/download.svg",
             crate::i18n::tr("Download track").to_owned(),
+            false,
+        ));
+    }
+    if track && item.artwork.is_some() {
+        entries.push((
+            Entry::Cover,
+            "icons/download.svg",
+            crate::i18n::cover_label().to_owned(),
             false,
         ));
     }

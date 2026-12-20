@@ -38,6 +38,26 @@ pub fn file_name(artist: &str, title: &str) -> String {
     format!("{clean}.mp3")
 }
 
+/// "Artist - Title.png", the suggested name for a saved cover.
+pub fn cover_file_name(artist: &str, title: &str) -> String {
+    let name = file_name(artist, title);
+    let stem = name.strip_suffix(".mp3").unwrap_or(&name);
+    format!("{stem}.png")
+}
+
+/// Makes sure the chosen path ends in `.png`, whatever the save dialog returned.
+pub fn with_png_extension(path: PathBuf) -> PathBuf {
+    let has = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if has {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".png");
+    PathBuf::from(name)
+}
+
 /// Makes sure the chosen path ends in `.mp3`, whatever the save dialog returned.
 pub fn with_mp3_extension(path: PathBuf) -> PathBuf {
     let has = path

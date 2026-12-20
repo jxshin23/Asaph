@@ -1,14 +1,36 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-static RUSSIAN: AtomicBool = AtomicBool::new(false);
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+pub fn lang() -> Lang {
+    match LANG.load(Ordering::Relaxed) {
+        1 => Lang::Ru,
+        2 => Lang::PtBr,
+        3 => Lang::EsLa,
+        _ => Lang::En,
+    }
+}
+
+/// A small number that changes whenever the language does, for caches.
+pub fn lang_id() -> u8 {
+    LANG.load(Ordering::Relaxed)
+}
 
 pub fn russian() -> bool {
-    RUSSIAN.load(Ordering::Relaxed)
+    lang() == Lang::Ru
 }
 
 pub fn apply(settings: &Settings) {
-    RUSSIAN.store(settings.general.language == Lang::Ru, Ordering::Relaxed);
+    LANG.store(
+        match settings.general.language {
+            Lang::En => 0,
+            Lang::Ru => 1,
+            Lang::PtBr => 2,
+            Lang::EsLa => 3,
+        },
+        Ordering::Relaxed,
+    );
     let look = &settings.appearance;
     // A background color the user picked decides on its own whether text is light or dark.
     let custom = (look.background == BackgroundMode::Color).then_some(look.bg_color & 0xffffff);
@@ -32,6 +54,10 @@ pub enum Lang {
     #[default]
     En,
     Ru,
+    #[serde(rename = "pt-br")]
+    PtBr,
+    #[serde(rename = "es-419")]
+    EsLa,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
