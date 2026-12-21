@@ -4167,6 +4167,12 @@ impl Root {
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        // Another launch of the app asks this copy to come forward instead of opening a second one.
+        if crate::native::take_show_request()
+            && let Some(hwnd) = self.hwnd
+        {
+            crate::native::show(hwnd);
+        }
         let Some(tray) = self.tray.as_ref() else {
             return;
         };

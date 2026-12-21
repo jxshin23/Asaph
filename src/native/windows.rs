@@ -1,5 +1,5 @@
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -10,6 +10,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
+
+/// Set when another launch of the app asked this copy to come forward.
+static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 use super::rgba;
 use crate::settings::AppIcon;
@@ -174,4 +177,63 @@ pub fn set_icon(hwnd: isize, icon: AppIcon) {
             }
         }
     }
+}
+
+/// Lets only one copy of the app run per user session. Returns false when a copy is already
+/// running: that copy is asked to show its window (it may be hidden in the tray, where the
+/// taskbar does not show it) and the caller should exit instead of opening a second one.
+pub fn claim_instance() -> bool {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, INFINITE, SetEvent, WaitForSingleObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    use windows::core::w;
+    let wake = unsafe {
+        // The mutex lives as long as the process; Windows frees it when the process ends.
+        if CreateMutexW(None, false, w!("Local\\Asaph.Instance")).is_err() {
+            return true;
+        }
+        let running = GetLastError() == ERROR_ALREADY_EXISTS;
+        // Creating an event that already exists opens the running copy's one.
+        let Ok(wake) = CreateEventW(None, false, false, w!("Local\\Asaph.Show")) else {
+            return true;
+        };
+        if running {
+            // This launch was just started by the user, so it may hand the right to come to the
+            // front to the copy that is already running.
+            let _ = AllowSetForegroundWindow(u32::MAX);
+            let _ = SetEvent(wake);
+            return false;
+        }
+        wake.0 as isize
+    };
+    let _ = std::thread::Builder::new()
+        .name("instance-wake".into())
+        .spawn(move || {
+            let wake = HANDLE(wake as *mut _);
+            while unsafe { WaitForSingleObject(wake, INFINITE) } == WAIT_OBJECT_0 {
+                SHOW_REQUESTED.store(true, Ordering::SeqCst);
+            }
+        });
+    true
+}
+
+/// True once after another launch of the app asked this copy to show its window.
+pub fn take_show_request() -> bool {
+    SHOW_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
+/// Armed when the app starts quitting: if the normal exit stalls, the process is ended anyway so
+/// no copy stays behind in the background.
+pub fn exit_watchdog() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    let _ = std::thread::Builder::new()
+        .name("exit-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            }
+        });
 }
