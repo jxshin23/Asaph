@@ -34,9 +34,19 @@ use gpui::{
 };
 
 fn main() {
+    // A second launch only asks the running copy to show its window, then ends.
+    if !native::claim_instance() {
+        return;
+    }
     native::application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
+            cx.on_app_quit(|_| {
+                native::exit_watchdog();
+                async {}
+            })
+            .detach();
+
             cx.on_window_closed(|cx, _| {
                 // The mini player alone does not keep the app running.
                 if cx

@@ -12,6 +12,20 @@ pub use macos::*;
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
+/// Only Windows needs these: macOS already opens an app once.
+#[cfg(not(target_os = "windows"))]
+pub fn claim_instance() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn take_show_request() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn exit_watchdog() {}
+
 const CUSTOM_ICON: &str = "custom-icon.png";
 const CUSTOM_ICON_SIZE: u32 = 256;
 const CUSTOM_ICON_LIMIT: u64 = 30 * 1024 * 1024;
