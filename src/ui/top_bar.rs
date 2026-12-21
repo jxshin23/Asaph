@@ -51,6 +51,7 @@ fn render_default(
         cfg!(target_os = "macos")
             || root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
         left,
+        cx,
     );
     let (before, after) = if left {
         (Some(controls), None)
@@ -265,6 +266,7 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
         cfg!(target_os = "macos")
             || root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
         left,
+        cx,
     );
     let (before, after) = if left {
         (Some(controls), None)
@@ -330,6 +332,7 @@ fn og_bar(root: &Root, account: Account, window: &Window, cx: &mut Context<Root>
         .gap(px(gap))
         // A little extra room after the search field moves Upload (and Likes) to the right.
         .pl(px(if width >= 1000. { 16. } else { 0. }))
+        .child(refresh_button(root, cx))
         .when(show_upload, |el| {
             el.child(og_window_action(
                 "og-upload",
@@ -661,7 +664,7 @@ fn refresh_button(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     this.fades.jump("refresh-turn", 0.);
                     this.fades
                         .tween("refresh-turn", 1., Duration::from_millis(650), 0.);
-                    this.refresh_page(cx);
+                    this.refresh_all(cx);
                 })),
             "refresh",
         )
@@ -1124,7 +1127,13 @@ fn traffic(
         .into_any_element()
 }
 
-fn window_controls(window: &Window, fades: &Fades, mac: bool, left: bool) -> AnyElement {
+fn window_controls(
+    window: &Window,
+    fades: &Fades,
+    mac: bool,
+    left: bool,
+    cx: &mut Context<Root>,
+) -> AnyElement {
     if mac {
         let active = window.is_window_active();
         return div()
@@ -1174,8 +1183,13 @@ fn window_controls(window: &Window, fades: &Fades, mac: bool, left: bool) -> Any
         window_control("maximize", maximize, WindowControlArea::Max, font, fades),
         window_control("close", "\u{E8BB}", WindowControlArea::Close, font, fades),
     ];
+    // The mini player button always sits on the left side of minimize.
+    let mini = mini_button(font, fades, cx);
     if left {
         buttons.reverse();
+        buttons.insert(2, mini);
+    } else {
+        buttons.insert(0, mini);
     }
     div()
         .flex()
@@ -1202,6 +1216,33 @@ fn control_font(window: &Window) -> &'static str {
             theme::ICON_FONT
         }
     })
+}
+
+/// Opens the Winamp-style mini player (or closes it when it is already open).
+fn mini_button(font: &'static str, fades: &Fades, cx: &mut Context<Root>) -> AnyElement {
+    let id = "mini-player-button";
+    let hover = fades.value(id);
+    div()
+        .id(id)
+        .w(px(40.))
+        .h_full()
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(font)
+        .text_size(px(10.))
+        .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
+        .cursor_pointer()
+        .occlude()
+        .on_hover(fades.hover(id))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.toggle_mini(cx);
+        }))
+        .child(SharedString::new_static("\u{E8A7}"))
+        .into_any_element()
 }
 
 fn window_control(

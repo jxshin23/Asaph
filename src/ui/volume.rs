@@ -89,6 +89,11 @@ impl Volume {
 }
 
 impl Volume {
+    /// The current level, for the mini player's slider.
+    pub(super) fn level(&self) -> f32 {
+        self.level
+    }
+
     fn top(&self) -> f32 {
         span(self.stage.min(2) as f32)
     }
@@ -118,7 +123,7 @@ fn warm(fill: gpui::Rgba, level: f32) -> gpui::Rgba {
 }
 
 impl Root {
-    fn set_volume(&mut self, level: f32, cx: &mut Context<Self>) {
+    pub(super) fn set_volume(&mut self, level: f32, cx: &mut Context<Self>) {
         let level = level.clamp(0., self.volume.top());
         if self.volume.stage == BASS && level < self.volume.top() {
             self.volume.stage = 2;

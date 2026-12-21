@@ -14,6 +14,7 @@ mod lyrics;
 mod media;
 mod native;
 mod settings;
+mod skin;
 mod storage;
 mod taskbar;
 mod tempo;
@@ -37,7 +38,15 @@ fn main() {
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                // The mini player alone does not keep the app running.
+                if cx
+                    .windows()
+                    .iter()
+                    .all(|window| {
+                        window.downcast::<ui::mini::MiniPlayer>().is_some()
+                            || window.downcast::<ui::mini::Panel>().is_some()
+                    })
+                {
                     cx.quit();
                 }
             })
@@ -47,7 +56,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Auralis".into()),
+                    title: Some("Asaph".into()),
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),

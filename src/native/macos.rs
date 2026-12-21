@@ -193,10 +193,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
     cx.set_menus([
-        Menu::new("Auralis").items([
-            MenuItem::action("Hide Auralis", Hide),
+        Menu::new("Asaph").items([
+            MenuItem::action("Hide Asaph", Hide),
             MenuItem::separator(),
-            MenuItem::action("Quit Auralis", Quit),
+            MenuItem::action("Quit Asaph", Quit),
         ]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -214,3 +214,9 @@ fn with_active(cx: &mut App, work: fn(isize)) {
         work(view);
     }
 }
+
+/// The mini player is not pinned above other windows on macOS yet.
+pub fn set_topmost(_view: isize, _on: bool) {}
+
+/// Skin shapes are only cut out on Windows; here the window stays a rectangle.
+pub fn set_window_shape(_view: isize, _rects: &[(i32, i32, i32, i32)]) {}

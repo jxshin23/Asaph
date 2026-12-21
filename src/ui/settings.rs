@@ -33,6 +33,7 @@ pub enum Screen {
     Discord,
     AppIcon,
     Look,
+    MiniSkin,
 }
 
 fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
@@ -636,6 +637,45 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
+    let skin_name: SharedString = if crate::skin::has_custom() {
+        crate::skin::name()
+            .unwrap_or_else(|| tr("Custom", "Свой").to_string())
+            .into()
+    } else {
+        tr("Default", "По умолчанию").into()
+    };
+    let mini_rows = vec![
+        nav_row(
+            "set-mini-skin",
+            ("icons/set_minimized.svg", tr("Skin", "Скин")),
+            div()
+                .max_w(px(150.))
+                .truncate()
+                .child(skin_name)
+                .into_any_element(),
+            Screen::MiniSkin,
+            root,
+            cx,
+        ),
+        row(
+            "icons/set_tray.svg",
+            tr("Always on top", "Поверх всех окон"),
+            toggle("set-mini-pin", s.mini.pinned, root, cx, |s, v| {
+                s.mini.pinned = v
+            }),
+        ),
+    ];
+    let mini = section(
+        Some(tr("Mini player", "Мини-плеер")),
+        true,
+        mini_rows,
+        Some(tr(
+            "Open it with the button left of the minimize button. Skins are classic Winamp .wsz files, and every one you add is kept so you can switch between them.",
+            "Открывается кнопкой слева от кнопки «Свернуть». Скины — классические файлы Winamp .wsz, и каждый добавленный скин сохраняется, чтобы между ними можно было переключаться.",
+        )),
+        root,
+        cx,
+    );
     let appearance_rows = vec![
         nav_row(
             "set-icon",
@@ -843,7 +883,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                         .size(px(16.))
                         .text_color(theme::icon_hover()),
                 )
-                .child(format!("Auralis {}", crate::update::current())),
+                .child(format!("Asaph {}", crate::update::current())),
         )
         .child(
             div()
@@ -876,6 +916,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .child(large(tr("Settings", "Настройки")))
         .child(general)
         .child(playback)
+        .child(mini)
         .child(appearance)
         .child(titlebar)
         .child(privacy)
@@ -995,6 +1036,289 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .into_any_element()
 }
 
+/// A wide button for the skin screen: an icon and a label.
+fn skin_button(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    root: &Root,
+    action: fn(&mut Root, &mut Context<Root>),
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let hover = root.fades.value(id);
+    root.fades
+        .pressable(div().id(id), id)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .h(px(42.))
+        .rounded(px(12.))
+        .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+        .cursor_pointer()
+        .opacity(root.fades.dim(id))
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx)))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(18.))
+                .flex_none()
+                .text_color(theme::fg_2()),
+        )
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg())
+                .child(label),
+        )
+        .into_any_element()
+}
+
+const SKIN_PREVIEW_W: f32 = 320.;
+const SKIN_PREVIEW_H: f32 = 135.;
+/// The mini player's main window is 275 by 116 skin pixels; the small pictures keep that shape.
+const SKIN_ASPECT: f32 = 275. / 116.;
+
+/// One skin in the list: its picture and name. Tapping it switches the mini player to it. A
+/// saved skin has a bin in its corner that deletes it. `name` is `None` for the built-in skin.
+fn skin_tile(
+    name: Option<String>,
+    active: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let id: SharedString = format!("mini-skin-tile:{}", name.as_deref().unwrap_or_default()).into();
+    let hover = root.fades.value(&id);
+    let label: SharedString = match &name {
+        Some(name) => name.clone().into(),
+        None => tr("Default skin", "Скин по умолчанию").into(),
+    };
+    let picture = match crate::skin::thumbnail(name.as_deref()) {
+        Some(image) => img(image)
+            .w_full()
+            .aspect_ratio(SKIN_ASPECT)
+            .rounded(px(6.))
+            .into_any_element(),
+        None => div()
+            .w_full()
+            .aspect_ratio(SKIN_ASPECT)
+            .rounded(px(6.))
+            .bg(theme::glass_hover())
+            .into_any_element(),
+    };
+    let pick = name.clone();
+    let tile = root
+        .fades
+        .pressable(div().id(id.clone()), &id)
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .border_2()
+        .border_color(theme::mix(
+            theme::fade(theme::accent(), 0.),
+            theme::accent(),
+            if active { 1. } else { 0. },
+        ))
+        .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+        .cursor_pointer()
+        .opacity(root.fades.dim(&id))
+        .on_hover(root.fades.hover(id.clone()))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &pick {
+            Some(name) => this.select_mini_skin(name, cx),
+            None => this.reset_mini_skin(cx),
+        }))
+        .child(picture)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(2.))
+                .h(px(18.))
+                .children(active.then(|| {
+                    svg()
+                        .path("icons/check.svg")
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(theme::accent())
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::fg())
+                        .child(label),
+                ),
+        );
+    let mut holder = div().relative().flex_1().min_w_0().child(tile);
+    if let Some(name) = name {
+        let bin_id: SharedString = format!("{id}-delete").into();
+        let bin_hover = root.fades.value(&bin_id);
+        holder = holder.child(
+            div()
+                .id(bin_id.clone())
+                .absolute()
+                .top(px(12.))
+                .right(px(12.))
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme::mix(
+                    gpui::rgba(0x000000a0),
+                    gpui::rgba(0x000000e0),
+                    bin_hover,
+                ))
+                .cursor_pointer()
+                .opacity(0.8 + 0.2 * bin_hover)
+                .on_hover(root.fades.hover(bin_id))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.remove_mini_skin(&name, cx)
+                }))
+                .child(
+                    svg()
+                        .path("icons/trash.svg")
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(gpui::rgba(0xffffffff)),
+                ),
+        );
+    }
+    holder.into_any_element()
+}
+
+/// The mini player's skins: the one in use with a big preview, buttons to add skins from files
+/// and to open the website where skins can be downloaded, and a grid of every skin added so
+/// far to switch between. The screen scrolls, so any number of skins fits.
+fn mini_skin_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let active = crate::skin::name();
+    let saved = crate::skin::list();
+    let name: SharedString = match &active {
+        Some(name) => name.clone().into(),
+        None => tr("Default skin", "Скин по умолчанию").into(),
+    };
+    let picture = match crate::skin::preview() {
+        Some(image) => div()
+            .flex()
+            .justify_center()
+            .child(
+                img(image)
+                    .w(px(SKIN_PREVIEW_W))
+                    .h(px(SKIN_PREVIEW_H))
+                    .rounded(px(6.))
+                    .flex_none(),
+            )
+            .into_any_element(),
+        None => div().h(px(SKIN_PREVIEW_H)).into_any_element(),
+    };
+    let current = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(12.))
+        .rounded(px(14.))
+        .bg(theme::glass())
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg_3())
+                .child(tr("Current skin", "Текущий скин")),
+        )
+        .child(picture)
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg())
+                .truncate()
+                .child(name),
+        );
+    let buttons = vec![
+        skin_button(
+            "mini-skin-add",
+            "icons/playlist_add.svg",
+            tr("Add", "Добавить"),
+            root,
+            |this, cx| this.pick_mini_skin(cx),
+            cx,
+        ),
+        skin_button(
+            "mini-skin-look",
+            "icons/search.svg",
+            tr("Look for", "Найти"),
+            root,
+            |_, cx| cx.open_url("https://skins.webamp.org/"),
+            cx,
+        ),
+    ];
+    // The built-in skin first, then every skin that was added, two to a row.
+    let mut everything: Vec<Option<String>> = vec![None];
+    everything.extend(saved.iter().cloned().map(Some));
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for pair in everything.chunks(2) {
+        let mut row = div().flex().gap(px(10.));
+        for entry in pair {
+            let is_active = *entry == active;
+            row = row.child(skin_tile(entry.clone(), is_active, root, cx));
+        }
+        if pair.len() == 1 {
+            // Keeps a lone tile the size of the others.
+            row = row.child(div().flex_1().min_w_0());
+        }
+        rows.push(row.into_any_element());
+    }
+    let list_title = format!("{} ({})", tr("Your skins", "Ваши скины"), saved.len());
+    let list = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg_3())
+                .child(list_title),
+        )
+        .children(rows);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("Mini player skin", "Скин мини-плеера")))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .px(px(INSET))
+                .child(current)
+                .child(div().flex().gap(px(10.)).children(buttons))
+                .child(list)
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(17.))
+                        .text_color(theme::fg_3())
+                        .child(tr(
+                            "Add saves one or more skin files from your computer, and every skin you add stays in the list. Tap a skin to switch to it, or the bin on it to delete it. Look for opens a website where you can download more skins. Skins are classic Winamp .wsz files.",
+                            "«Добавить» сохраняет один или несколько файлов скинов с компьютера, и каждый добавленный скин остаётся в списке. Нажмите на скин, чтобы переключиться на него, или на корзину на нём, чтобы удалить. «Найти» открывает сайт, где можно скачать другие скины. Скины — классические файлы Winamp .wsz.",
+                        )),
+                ),
+        )
+        .into_any_element()
+}
+
 const APP_ICON: f32 = 70.;
 
 const ACCENTS: [u32; 10] = [
@@ -1047,7 +1371,7 @@ fn swatches(
         .map(|(index, &color)| {
             let id = SharedString::from(format!("{prefix}-{index}"));
             let hover = root.fades.value(&id);
-            let chosen: f32 = if (current & 0xffffff) == color { 1. } else { 0. };
+            let chosen: f32 = if current == color { 1. } else { 0. };
             root.fades
                 .pressable(div().id(id.clone()), &id)
                 .flex_none()
@@ -1087,27 +1411,51 @@ fn hex_control(
     id: &'static str,
     input: &gpui::Entity<super::input::TextInput>,
     color: u32,
+    target: super::picker::Target,
     root: &Root,
     cx: &mut Context<Root>,
 ) -> AnyElement {
+    let (pick_id, open) = match target {
+        super::picker::Target::Accent => ("accent-pick", root.picker),
+        super::picker::Target::Background => ("bg-pick-color", root.picker),
+    };
+    let open = open.is_some_and(|picker| picker.target == target);
     div()
         .flex()
         .items_center()
         .gap(px(10.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(34.))
-                .rounded(px(10.))
-                .bg(gpui::rgb(color & 0xffffff))
-                .border_1()
-                .border_color(theme::stroke()),
-        )
+        // Clicking the color opens the picker; the hex box is still there for typing a code.
+        .child(super::picker::button(pick_id, color, open, target, root, cx))
         .child(
             super::field::field(id, input, None, root, cx)
                 .w(px(130.))
                 .h(px(34.)),
         )
+        .into_any_element()
+}
+
+/// The hex box with the picker panel under it while the picker is open.
+fn color_control(
+    hex: AnyElement,
+    extra: Option<AnyElement>,
+    target: super::picker::Target,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .child(hex)
+                .children(extra),
+        )
+        .children(super::picker::panel(target, root, cx))
         .into_any_element()
 }
 
@@ -1170,19 +1518,17 @@ fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 swatches("accent", &ACCENTS, accent, Root::set_accent, root, cx),
             ),
             stacked(
-                tr("Custom color (hex)", "Свой цвет (HEX)"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(hex_control(
+                tr("Custom color", "Свой цвет"),
+                color_control(
+                    hex_control(
                         "accent-hex",
                         &root.accent_input,
                         accent,
+                        super::picker::Target::Accent,
                         root,
                         cx,
-                    ))
-                    .child(
+                    ),
+                    Some(
                         link(
                             "accent-reset",
                             tr("Reset", "Сбросить").into(),
@@ -1192,8 +1538,11 @@ fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                             cx,
                         )
                         .into_any_element(),
-                    )
-                    .into_any_element(),
+                    ),
+                    super::picker::Target::Accent,
+                    root,
+                    cx,
+                ),
             ),
         ],
         Some(tr(
@@ -1235,8 +1584,21 @@ fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 ),
             ));
             rows.push(stacked(
-                tr("Custom color (hex)", "Свой цвет (HEX)"),
-                hex_control("bg-hex", &root.bg_input, look.bg_color, root, cx),
+                tr("Custom color", "Свой цвет"),
+                color_control(
+                    hex_control(
+                        "bg-hex",
+                        &root.bg_input,
+                        look.bg_color,
+                        super::picker::Target::Background,
+                        root,
+                        cx,
+                    ),
+                    None,
+                    super::picker::Target::Background,
+                    root,
+                    cx,
+                ),
             ));
             foot = Some(tr(
                 "Text and panels adjust to the color you pick, so light colors get dark text.",
@@ -1289,6 +1651,44 @@ fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     cx,
                 ),
             ));
+            rows.push(stacked(
+                tr("App color", "Цвет приложения"),
+                swatches(
+                    "bg-image-color",
+                    &BACKGROUNDS,
+                    if look.bg_tint { look.bg_color } else { u32::MAX },
+                    Root::set_bg_color,
+                    root,
+                    cx,
+                ),
+            ));
+            rows.push(stacked(
+                tr("Custom app color", "Свой цвет приложения"),
+                color_control(
+                    hex_control(
+                        "bg-hex",
+                        &root.bg_input,
+                        look.bg_color,
+                        super::picker::Target::Background,
+                        root,
+                        cx,
+                    ),
+                    Some(
+                        link(
+                            "bg-tint-reset",
+                            tr("Reset", "Сбросить").into(),
+                            root,
+                            |this, cx| this.reset_bg_tint(cx),
+                            false,
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    super::picker::Target::Background,
+                    root,
+                    cx,
+                ),
+            ));
             foot = Some(if root.bg_image.is_some() {
                 tr(
                     "The picture is stretched to fill the window. PNG, JPG and WebP work.",
@@ -1296,7 +1696,7 @@ fn look_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 )
             } else {
                 tr(
-                    "Choose a PNG, JPG or WebP picture. It is stretched to fill the window.",
+                    "Choose a PNG, JPG or WebP picture. It is stretched to fill the window. App color changes the top bar, the player and the panels around the picture.",
                     "Выберите PNG, JPG или WebP. Она растянется на всё окно.",
                 )
             });
@@ -1757,6 +2157,7 @@ fn title(screen: Screen) -> &'static str {
         Screen::Discord => "Discord",
         Screen::AppIcon => tr("App icon", "Иконка приложения"),
         Screen::Look => tr("Colors & background", "Цвета и фон"),
+        Screen::MiniSkin => tr("Mini player skin", "Скин мини-плеера"),
     }
 }
 
@@ -1769,6 +2170,7 @@ pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         Screen::Discord => discord_screen(root, cx),
         Screen::AppIcon => icon_screen(root, cx),
         Screen::Look => look_screen(root, cx),
+        Screen::MiniSkin => mini_skin_screen(root, cx),
     };
     let offset = -f32::from(root.settings_scroll.handle.offset().y);
     let scrolled = if offset > 24. { 1. } else { 0. };

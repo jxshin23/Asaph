@@ -33,7 +33,12 @@ pub fn apply(settings: &Settings) {
     );
     let look = &settings.appearance;
     // A background color the user picked decides on its own whether text is light or dark.
-    let custom = (look.background == BackgroundMode::Color).then_some(look.bg_color & 0xffffff);
+    let custom = match look.background {
+        BackgroundMode::Color => Some(look.bg_color & 0xffffff),
+        // Behind a picture the color is optional: it tints the top bar, player and panels.
+        BackgroundMode::Image if look.bg_tint => Some(look.bg_color & 0xffffff),
+        _ => None,
+    };
     crate::theme::set_accent(look.accent);
     crate::theme::set_custom_bg(custom);
     crate::theme::set_light(match custom {
@@ -125,6 +130,8 @@ pub struct Appearance {
     pub background: BackgroundMode,
     /// The solid background color as 0xRRGGBB, used when `background` is `Color`.
     pub bg_color: u32,
+    /// Use `bg_color` for the app frame (top bar, player, panels) behind a background picture.
+    pub bg_tint: bool,
     /// How strongly the background picture shows, from 0.1 to 1.
     pub bg_opacity: f32,
     /// How blurred the background picture is, from 0 (sharp) to 20.
@@ -137,6 +144,7 @@ impl Default for Appearance {
             accent: None,
             background: BackgroundMode::Default,
             bg_color: BG_COLOR_DEFAULT,
+            bg_tint: false,
             bg_opacity: 0.7,
             bg_blur: 0.,
         }
@@ -356,9 +364,42 @@ impl Default for TempoSettings {
     }
 }
 
+/// The Winamp-style mini player. The skin itself is kept as a file next to the other cached data.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MiniSettings {
+    /// Keep the mini player above other windows.
+    pub pinned: bool,
+    /// Where the mini player was last left on screen.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    /// How many times bigger than the original Winamp size the mini player is drawn (1 to 4).
+    pub scale: u32,
+    /// The equalizer and the playlist rolled up to their title bars.
+    pub eq_shaded: bool,
+    pub playlist_shaded: bool,
+    /// The playlist's height in skin pixels (116 plus whole 29 pixel rows).
+    pub playlist_height: u32,
+}
+
+impl Default for MiniSettings {
+    fn default() -> Self {
+        Self {
+            pinned: true,
+            x: None,
+            y: None,
+            scale: 2,
+            eq_shaded: false,
+            playlist_shaded: false,
+            playlist_height: 232,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub mini: MiniSettings,
     pub app_icon: AppIcon,
     pub theme: Theme,
     pub appearance: Appearance,

@@ -15,7 +15,7 @@ const SPACING: Duration = Duration::from_millis(4200);
 const RETRY: Duration = Duration::from_secs(15);
 /// What "Listening to ..." says on the profile card.
 const NAME: &str = "SoundCloud";
-const REPO: &str = "https://github.com/jxshin23/Auralis";
+const REPO: &str = "https://github.com/jxshin23/Asaph";
 
 #[derive(Clone, PartialEq)]
 pub struct Presence {
@@ -82,7 +82,7 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         activity = activity.details_url(url);
         buttons.push(Button::new("Listen on SoundCloud", url));
     }
-    buttons.push(Button::new("Get Auralis", REPO));
+    buttons.push(Button::new("Get Asaph", REPO));
     activity = activity.buttons(buttons);
     if let Some(start) = presence.start_ms {
         let mut stamps = Timestamps::new().start(start);

@@ -15,11 +15,13 @@ mod lazy;
 mod library;
 mod lyrics;
 mod menu;
+pub mod mini;
 mod messages;
 mod navigation;
 mod notices;
 mod pages;
 mod peek;
+mod picker;
 mod player;
 mod profile;
 mod queue;
@@ -466,6 +468,10 @@ pub struct Root {
     bg_image: Option<Arc<gpui::Image>>,
     /// Bumped on every reload of the background so a slow, older one never replaces a newer one.
     bg_gen: u64,
+    /// The color picker in the settings, when it is open.
+    picker: Option<picker::Picker>,
+    picker_field: Rc<Cell<Bounds<Pixels>>>,
+    picker_hue: Rc<Cell<Bounds<Pixels>>>,
     accent_input: gpui::Entity<input::TextInput>,
     bg_input: gpui::Entity<input::TextInput>,
     fetched: HashMap<Page, Instant>,
@@ -714,6 +720,9 @@ impl Root {
             custom_icon: settings::custom_image(window.scale_factor()),
             bg_image: None,
             bg_gen: 0,
+            picker: None,
+            picker_field: Rc::new(Cell::new(Bounds::default())),
+            picker_hue: Rc::new(Cell::new(Bounds::default())),
             accent_input: cx.new(|cx| input::TextInput::new("ff5500", 7, cx)),
             bg_input: cx.new(|cx| input::TextInput::new("121212", 7, cx)),
             fetched: HashMap::new(),
@@ -948,6 +957,28 @@ impl Root {
         }
     }
 
+    /// The refresh button: re-reads which songs are liked, then reloads the page that is open
+    /// (a profile with its open tab, a track with its comments, the feed, the library...).
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        self.refresh_liked(cx);
+        self.refresh_page(cx);
+    }
+
+    /// A profile refresh reloads the All tab with the page; this also reloads the tab that is
+    /// open and forgets the other tabs, so none of them shows old songs next time.
+    fn refresh_user_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.user_view.as_mut() else {
+            return;
+        };
+        let tab = view.tab;
+        view.tabs.retain(|kept, _| *kept == api::Tab::All);
+        view.next.retain(|kept, _| *kept == api::Tab::All);
+        if tab != api::Tab::All {
+            view.tab_loading = true;
+            self.load_tab(tab, None, cx);
+        }
+    }
+
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
         if self.refreshing.is_some() || self.state == State::Loading {
             return;
@@ -1002,6 +1033,13 @@ impl Root {
                 if let Some(v) = &self.search_view {
                     self.search_for(v.query.clone(), cx);
                 }
+            }
+            Page::User(_) => {
+                self.refresh_liked(cx);
+                self.refresh_followings(cx);
+                self.load_reposts(cx);
+                self.reload(page, cx);
+                self.refresh_user_tabs(cx);
             }
             _ => {
                 self.refresh_liked(cx);
@@ -1342,7 +1380,12 @@ impl Root {
                 view.artist = artist;
                 view.comment_likes = comment_likes;
                 view.loading = false;
+                // The comments above are the newest first; keep the order the person chose.
+                let resort = view.sort != api::CommentSort::Newest;
                 this.request_images(images, cx);
+                if resort {
+                    this.reload_comments(id, cx);
+                }
                 this.request_waves(waves, cx);
                 if let Some(url) = hero {
                     this.request_hero(url, cx);
@@ -3758,6 +3801,9 @@ impl Root {
             && self.settings.appearance.bg_color != color
         {
             self.settings.appearance.bg_color = color;
+            if self.settings.appearance.background == crate::settings::BackgroundMode::Image {
+                self.settings.appearance.bg_tint = true;
+            }
             self.save_settings(cx);
         }
         let typed = self.width_input.read(cx).text().trim().parse::<u32>().ok();
@@ -3954,9 +4000,20 @@ impl Root {
         self.save_settings(cx);
     }
 
+    /// Goes back to the default app frame behind a background picture.
+    fn reset_bg_tint(&mut self, cx: &mut Context<Self>) {
+        self.settings.appearance.bg_tint = false;
+        self.picker = None;
+        self.save_settings(cx);
+    }
+
     fn set_bg_color(&mut self, color: u32, cx: &mut Context<Self>) {
         let color = color & 0xffffff;
         self.settings.appearance.bg_color = color;
+        // With a picture, choosing a color is what turns the colored app frame on.
+        if self.settings.appearance.background == crate::settings::BackgroundMode::Image {
+            self.settings.appearance.bg_tint = true;
+        }
         let text = format!("{color:06x}");
         self.bg_input
             .update(cx, |input, cx| input.set_text(&text, cx));
@@ -3996,6 +4053,7 @@ impl Root {
         self.settings_open = !self.settings_open;
         if !self.settings_open {
             self.settings_screen = settings::Screen::Main;
+            self.picker = None;
         }
         cx.notify();
     }
@@ -4007,6 +4065,7 @@ impl Root {
         }
         self.settings_open = false;
         self.settings_screen = settings::Screen::Main;
+        self.picker = None;
         self.settings_closed_at = Some(Instant::now());
         cx.notify();
     }
@@ -4074,7 +4133,7 @@ impl Root {
             .and_then(|now| now.queue.get(now.index))
             .map(|track| crate::media::Info {
                 key: track.id.clone(),
-                title: if hide { "Auralis".to_owned() } else { track.title.clone() },
+                title: if hide { "Asaph".to_owned() } else { track.title.clone() },
                 artist: if hide { String::new() } else { track.subtitle.clone() },
                 artwork: if hide { None } else { track.artwork.clone() },
                 duration_ms: if self.status.duration_ms > 0 {

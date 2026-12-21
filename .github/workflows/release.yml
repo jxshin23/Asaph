@@ -54,8 +54,8 @@ jobs:
             choco install nsis -y --no-progress | Out-Null
           }
           New-Item -ItemType Directory -Force release/out | Out-Null
-          $setup = (Resolve-Path release/out).Path + "\Auralis_${env:VERSION}_x64-setup.exe"
-          & $nsis "/DOUTFILE=$setup" "/DBINARY=$((Resolve-Path target/release/auralis.exe).Path)" "/DVERSION=$env:VERSION" release/installer.nsi
+          $setup = (Resolve-Path release/out).Path + "\Asaph_${env:VERSION}_x64-setup.exe"
+          & $nsis "/DOUTFILE=$setup" "/DBINARY=$((Resolve-Path target/release/asaph.exe).Path)" "/DVERSION=$env:VERSION" release/installer.nsi
           if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
           "setup=$setup" >> $env:GITHUB_OUTPUT
 
@@ -64,11 +64,11 @@ jobs:
         env:
           SETUP: ${{ steps.installer.outputs.setup }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP "Auralis-test"
+          $dir = Join-Path $env:RUNNER_TEMP "Asaph-test"
           $install = Start-Process -FilePath $env:SETUP -ArgumentList "/S /D=$dir" -WindowStyle Hidden -PassThru
           if (!$install.WaitForExit(90000) -or $install.ExitCode -ne 0) { throw 'Installation failed.' }
-          $installed = Join-Path $dir "Auralis.exe"
-          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/auralis.exe).Hash) {
+          $installed = Join-Path $dir "Asaph.exe"
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/asaph.exe).Hash) {
             throw 'Installed executable does not match the build.'
           }
           if (!(Test-Path (Join-Path $dir "uninstall.exe"))) { throw 'Missing uninstaller.' }
@@ -132,7 +132,7 @@ jobs:
             gh release upload $env:TAG @files --clobber
             if ($LASTEXITCODE -eq 0) { gh release edit $env:TAG --notes-file release/out/notes.md }
           } else {
-            gh release create $env:TAG @files --draft --title "Auralis $env:TAG" --notes-file release/out/notes.md
+            gh release create $env:TAG @files --draft --title "Asaph $env:TAG" --notes-file release/out/notes.md
           }
           if ($LASTEXITCODE -ne 0) { throw 'Uploading the release failed.' }
 
@@ -161,7 +161,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "dmg=release/out/Auralis_${version}_universal.dmg" >> "$GITHUB_OUTPUT"
+          echo "dmg=release/out/Asaph_${version}_universal.dmg" >> "$GITHUB_OUTPUT"
 
       - name: Build app and disk image
         run: release/macos.sh --universal
@@ -177,12 +177,12 @@ jobs:
           mkdir "$work/mount"
           hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$DMG"
           trap 'hdiutil detach "$work/mount"' EXIT
-          app="$work/Auralis.app"
-          ditto "$work/mount/Auralis.app" "$app"
+          app="$work/Asaph.app"
+          ditto "$work/mount/Asaph.app" "$app"
           codesign --verify --strict --all-architectures "$app"
-          lipo "$app/Contents/MacOS/auralis" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/asaph" -verify_arch arm64 x86_64
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
-          cmp "$app/Contents/MacOS/auralis" release/out/Auralis.app/Contents/MacOS/auralis
+          cmp "$app/Contents/MacOS/asaph" release/out/Asaph.app/Contents/MacOS/asaph
 
       - name: Sign disk image
         env:

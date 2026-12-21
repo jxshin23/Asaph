@@ -3,7 +3,7 @@ ManifestDPIAware true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
-!define PRODUCT "Auralis"
+!define PRODUCT "Asaph"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.scawe.desktop"
 
 Name "${PRODUCT}"
@@ -64,19 +64,23 @@ FunctionEnd
 
 Section "Install"
   nsExec::Exec 'taskkill /F /IM SoundCloud.exe'
+  nsExec::Exec 'taskkill /F /IM Asaph.exe'
   nsExec::Exec 'taskkill /F /IM Auralis.exe'
   Sleep 800
   SetOutPath "$INSTDIR"
   ; Clean up the pre-rename app so updating from SoundCloud 2.4.0 leaves no second copy.
   Delete "$INSTDIR\SoundCloud.exe"
   Delete "$SMPROGRAMS\SoundCloud.lnk"
+  ; Same for the version that was still called Auralis.
+  Delete "$INSTDIR\Auralis.exe"
+  Delete "$SMPROGRAMS\Auralis.lnk"
   RMDir /r "$INSTDIR\resources"
   Delete "$INSTDIR\WebView2Loader.dll"
-  File "/oname=Auralis.exe" "${BINARY}"
+  File "/oname=Asaph.exe" "${BINARY}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\Auralis.exe"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\Asaph.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCT}"
-  WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\Auralis.exe"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\Asaph.exe"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "curze"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
@@ -84,12 +88,12 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
-  Exec '"$INSTDIR\Auralis.exe"'
+  Exec '"$INSTDIR\Asaph.exe"'
 SectionEnd
 
 Section "Uninstall"
-  nsExec::Exec 'taskkill /F /IM Auralis.exe'
-  Delete "$INSTDIR\Auralis.exe"
+  nsExec::Exec 'taskkill /F /IM Asaph.exe'
+  Delete "$INSTDIR\Asaph.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"

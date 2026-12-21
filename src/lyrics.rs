@@ -13,9 +13,9 @@ const API: &str = "https://lrclib.net/api";
 const NETEASE: &str = "https://music.163.com/api";
 const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const USER_AGENT: &str = concat!(
-    "Auralis/",
+    "Asaph/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/jxshin23/Auralis)"
+    " (https://github.com/jxshin23/Asaph)"
 );
 const LIMIT: u64 = 1024 * 1024;
 /// LRCLIB asks clients to space sequential requests.

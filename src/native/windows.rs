@@ -53,6 +53,49 @@ pub fn toggle_maximize(hwnd: isize) {
     }
 }
 
+/// Keeps a window above all others (or lets it sink back to normal) without activating it.
+pub fn set_topmost(hwnd: isize, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            handle(hwnd),
+            Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Cuts the window to the given rectangles (left, top, right, bottom, in the window's own pixels).
+/// Everything outside them is not part of the window: see-through, and clicks go to what is
+/// behind. An empty list gives the window its whole rectangle back.
+pub fn set_window_shape(hwnd: isize, rects: &[(i32, i32, i32, i32)]) {
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, RGN_OR, SetWindowRgn,
+    };
+    unsafe {
+        if rects.is_empty() {
+            let _ = SetWindowRgn(handle(hwnd), None, true);
+            return;
+        }
+        let whole = CreateRectRgn(0, 0, 0, 0);
+        for &(left, top, right, bottom) in rects {
+            let piece = CreateRectRgn(left, top, right, bottom);
+            let _ = CombineRgn(Some(whole), Some(whole), Some(piece), RGN_OR);
+            let _ = DeleteObject(piece.into());
+        }
+        // The window owns the region once it is set; only a refused one is ours to free.
+        if SetWindowRgn(handle(hwnd), Some(whole), true) == 0 {
+            let _ = DeleteObject(whole.into());
+        }
+    }
+}
+
 pub fn visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(handle(hwnd)).as_bool() && !IsIconic(handle(hwnd)).as_bool() }
 }
@@ -85,7 +128,7 @@ pub fn warn(en: &str, ru: &str) {
     let text = windows::core::HSTRING::from(crate::i18n::pick(en, ru));
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
-        let _ = MessageBoxW(None, &text, windows::core::w!("Auralis"), MB_ICONWARNING);
+        let _ = MessageBoxW(None, &text, windows::core::w!("Asaph"), MB_ICONWARNING);
     }
 }
 

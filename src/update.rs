@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::http;
 
-const FEED: &str = "https://github.com/jxshin23/Auralis/releases/latest/download/latest.json";
+const FEED: &str = "https://github.com/jxshin23/Asaph/releases/latest/download/latest.json";
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA0Mjk0RUFBQ0EyMjdCNzEKUldSeGV5TEtxazRwQkp4RkxMRHBuUXIvYlBFMEVIZW9YeHI5cXE0d3RzTVhzalRNaXh1aEtqRVYK";
 const FEED_LIMIT: u64 = 64 * 1024;
 const INSTALLER_LIMIT: u64 = 200 * 1024 * 1024;
@@ -55,7 +55,7 @@ pub(crate) fn parse(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 fn trusted(url: &str) -> bool {
-    url.starts_with("https://github.com/jxshin23/Auralis/releases/download/")
+    url.starts_with("https://github.com/jxshin23/Asaph/releases/download/")
         && url.len() < 512
 }
 
@@ -132,7 +132,7 @@ pub fn download(update: &Update) -> Result<PathBuf, String> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    let path = std::env::temp_dir().join(format!("Auralis-{safe}{INSTALLER}"));
+    let path = std::env::temp_dir().join(format!("Asaph-{safe}{INSTALLER}"));
     std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -185,7 +185,7 @@ mod macos {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let work = folder.join(format!(".Auralis-update-{}-{stamp}", std::process::id()));
+        let work = folder.join(format!(".Asaph-update-{}-{stamp}", std::process::id()));
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -216,7 +216,7 @@ mod macos {
         }
         let copied = quiet(
             Command::new("/usr/bin/ditto")
-                .arg(mount.join("Auralis.app"))
+                .arg(mount.join("Asaph.app"))
                 .arg(&staged),
         );
         let _ = quiet(

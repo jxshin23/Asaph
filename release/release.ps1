@@ -7,9 +7,9 @@ Push-Location $root
 cargo build --release
 Pop-Location
 & "$PSScriptRoot\notes.ps1" -Version $version -Out "$out\notes.md"
-$setup = "$out\Auralis_${version}_x64-setup.exe"
+$setup = "$out\Asaph_${version}_x64-setup.exe"
 $nsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'
-& $nsis "/DOUTFILE=$setup" "/DBINARY=$root\target\release\auralis.exe" "/DVERSION=$version" "$PSScriptRoot\installer.nsi"
+& $nsis "/DOUTFILE=$setup" "/DBINARY=$root\target\release\asaph.exe" "/DVERSION=$version" "$PSScriptRoot\installer.nsi"
 npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version $version $setup
 $signature = (Get-Content "$setup.sig" -Raw).Trim()
 $name = Split-Path $setup -Leaf
@@ -20,11 +20,11 @@ $feed = [ordered]@{
   platforms = [ordered]@{
     'windows-x86_64' = [ordered]@{
       signature = $signature
-      url = "https://github.com/jxshin23/Auralis/releases/download/v$version/$name"
+      url = "https://github.com/jxshin23/Asaph/releases/download/v$version/$name"
     }
     'windows-x86_64-nsis' = [ordered]@{
       signature = $signature
-      url = "https://github.com/jxshin23/Auralis/releases/download/v$version/$name"
+      url = "https://github.com/jxshin23/Asaph/releases/download/v$version/$name"
     }
   }
 }

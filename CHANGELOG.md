@@ -6,11 +6,20 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.4.9
+## 2.4.5
 
 ### New
-- Added two languages in Settings > General > Language: Português (Brasil) and Español (Latinoamérica)
-- Added Download cover to the right-click song menu: choose where to save and the cover is saved as a PNG picture, in the best quality available
+- Added a full Winamp-style mini player: a small borderless player you open with the button left of the minimize button. It controls the same music as the main window, has the play, pause, stop, previous and next buttons, a seek bar, a volume slider, a clock, shuffle and repeat, and scrolls long song titles
+- The mini player can be dragged anywhere and pinned on top of other windows (Settings > Mini player > Always on top). It remembers where you left it
+- Make it bigger or smaller, from 1x to 4x, with the size button in the mini player
+- Added an equalizer and a playlist to the mini player with the EQ and PL buttons. They open under the player in the same window, can be rolled up to their title bars, and the playlist can be resized
+- The mini player uses classic Winamp skins (.wsz files) and comes with a built-in skin. Settings > Mini player > Skin has a Look for button that opens a website where you can download more
+- The mini player keeps every skin you add: a new skin never replaces the old one. All your skins are in a list in the skin settings, and you tap one to switch to it at any time
+- Add in the skin settings lets you pick several skin files at once, and each saved skin has a bin button to delete it. The built-in skin is always in the list too
+- Added a color picker: click the color square next to the hex box in Settings > Colors & background and pick any color from a square of shades and a hue bar. It works for the accent color and the background color, and typing a hex code still works
+- Added App color for background pictures: with a custom picture you can now also change the color of the top bar, the player and the panels, with swatches, the picker or a hex code. Reset goes back to the default
+- Added a Refresh button to the left of Upload in the top bar
 
 ### Fixed
-- Fixed the minimize, maximize and close icons at the top right missing on Windows 10 (the buttons showed up blank)
+- Refresh now reloads the page you are on: on a profile it also reloads the open tab (Tracks, Likes, Reposts and so on), and on a track it keeps your comment sort order
+- Refresh also re-checks which songs you have liked, so a like made elsewhere shows up
