@@ -540,10 +540,13 @@ impl Iterator for QueueSource {
             shaped = true;
         }
         if shaped || self.gain > 1. || !self.leveler.idle() {
-            return Some(
-                self.leveler
-                    .process(sample * self.gain.max(1.), self.ceiling),
-            );
+            sample = self
+                .leveler
+                .process(sample * self.gain.max(1.), self.ceiling);
+        }
+        // The mini player's analyser listens to the first channel.
+        if channel == 0 {
+            crate::scope::push(sample);
         }
         Some(sample)
     }
@@ -806,6 +809,7 @@ fn decode(
     let mut interleaved: Vec<f32> = Vec::new();
     let mut skip_samples: Option<usize> = None;
     let mut capacity = 0;
+    let (mut bytes, mut frames) = (0u64, 0u64);
     while !queue.cancelled() {
         let packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
@@ -830,6 +834,9 @@ fn decode(
         }
         interleaved.clear();
         buffer.copy_to_vec_interleaved(&mut interleaved);
+        bytes += packet.data.len() as u64;
+        frames += (interleaved.len() / channels as usize) as u64;
+        crate::scope::stream(bytes, frames, rate);
         let skip = skip_samples
             .get_or_insert((skip_ms * u64::from(rate) / 1000) as usize * channels as usize);
         let start = (*skip).min(interleaved.len());

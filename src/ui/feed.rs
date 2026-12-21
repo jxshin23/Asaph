@@ -179,7 +179,7 @@ fn reposts_toggle(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
 }
 
 /// The line above a feed post on the website: who posted or reposted it, and when.
-fn og_actor(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+fn og_actor(id: &str, track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let name = track.actor.clone().unwrap_or_default();
     let verb = match (track.reposted, track.track_id.is_some()) {
         (true, true) => "reposted a track",
@@ -187,7 +187,6 @@ fn og_actor(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEleme
         (false, true) => "posted a track",
         (false, false) => "posted a playlist",
     };
-    let id = track.id.clone();
     div()
         .flex()
         .items_center()
@@ -316,8 +315,11 @@ pub fn card(
         .is_some_and(|item| item.id == track.id);
     let playing =
         current && (root.status.playing || root.now.as_ref().is_some_and(|now| now.loading));
-    let key = SharedString::from(format!("row-{}", track.id));
-    let id = track.id.clone();
+    // A list can hold the same track more than once (a post, then reposts of it), and GPUI keeps
+    // an element's click state under its id. Cards sharing ids share that state, and the upper
+    // one throws away presses meant for the lower one, so the position is part of the id.
+    let id = format!("{index}-{}", track.id);
+    let key = SharedString::from(format!("row-{id}"));
 
     let art_key = format!("art-{id}");
     let art = root
@@ -517,7 +519,7 @@ pub fn card(
             .flex_col()
             .gap(px(4.))
             .pt(px(8.))
-            .child(og_actor(track, root, cx))
+            .child(og_actor(&id, track, root, cx))
             .child(row)
             .into_any_element();
     }

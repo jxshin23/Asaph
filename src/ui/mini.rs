@@ -15,10 +15,11 @@ use gpui::{
     AnyElement, App, Bounds, Context, Entity, Global, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, Render, ScrollEvent, StyledImage, WeakEntity, Window,
     CursorStyle, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
-    WindowOptions, div, img, point, prelude::*, px, size,
+    WindowOptions, canvas, div, fill, img, point, prelude::*, px, size,
 };
 
 use super::Root;
+use crate::scope::{self, BARS};
 use crate::skin::{self, Skin};
 
 const WIDTH: f32 = 275.;
@@ -156,7 +157,7 @@ fn bitmap_text(skin: &Skin, scale: u32, text: &[char], at: (f32, f32)) -> Vec<An
     text.iter()
         .enumerate()
         .filter_map(|(i, c)| {
-            let (column, row) = glyph(*c)?;
+            let (column, row) = glyph(*c);
             sprite(
                 skin,
                 scale,
@@ -169,16 +170,17 @@ fn bitmap_text(skin: &Skin, scale: u32, text: &[char], at: (f32, f32)) -> Vec<An
 }
 
 /// Where a character sits in the skin's text.bmp (5 by 6 pixels per character). Characters the
-/// font does not have, and spaces, are left blank.
-fn glyph(c: char) -> Option<(u32, u32)> {
+/// font does not have are drawn as a space, which has the font's own background.
+fn glyph(c: char) -> (u32, u32) {
     let c = c.to_uppercase().next().unwrap_or(c);
-    Some(match c {
+    match c {
         'A'..='Z' => (c as u32 - 'A' as u32, 0),
         '"' => (26, 0),
         '@' => (27, 0),
         '0'..='9' => (c as u32 - '0' as u32, 1),
         '.' => (11, 1),
         ':' => (12, 1),
+        '…' => (10, 1),
         '(' => (13, 1),
         ')' => (14, 1),
         '-' => (15, 1),
@@ -188,8 +190,8 @@ fn glyph(c: char) -> Option<(u32, u32)> {
         '+' => (19, 1),
         '\\' => (20, 1),
         '/' => (21, 1),
-        '[' => (22, 1),
-        ']' => (23, 1),
+        '[' | '{' | '<' => (22, 1),
+        ']' | '}' | '>' => (23, 1),
         '^' => (24, 1),
         '&' => (25, 1),
         '%' => (26, 1),
@@ -202,8 +204,8 @@ fn glyph(c: char) -> Option<(u32, u32)> {
         'Ä' => (2, 2),
         '?' => (3, 2),
         '*' => (4, 2),
-        _ => return None,
-    })
+        _ => (30, 0),
+    }
 }
 
 fn color(rgb: [u8; 3]) -> Hsla {
@@ -391,6 +393,11 @@ pub struct MiniPlayer {
     pl_height: f32,
     /// What the window was last cut to, so the shape is only rebuilt when it would change.
     shape: Option<ShapeKey>,
+    /// The analyser's bars and the peaks that fall after them, 0 to 1.
+    bars: [f32; BARS],
+    peaks: [f32; BARS],
+    /// How much had been played at the analyser's last step.
+    heard: usize,
 }
 
 /// Everything the window's cut-out shape depends on.
@@ -427,13 +434,13 @@ impl MiniPlayer {
         })
         .detach();
         cx.spawn(async move |this, cx| {
+            let mut wait = Duration::from_millis(100);
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                cx.background_executor().timer(wait).await;
+                let Ok(next) = this.update(cx, |this, cx| this.tick(cx)) else {
                     break;
-                }
+                };
+                wait = next;
             }
         })
         .detach();
@@ -457,15 +464,76 @@ impl MiniPlayer {
             pl_shaded: panels.1,
             pl_height: snap_list(panels.2),
             shape: None,
+            bars: [0.; BARS],
+            peaks: [0.; BARS],
+            heard: 0,
         }
+    }
+
+    /// Moves the analyser on a step. It stays as it is while paused.
+    fn animate(&mut self) {
+        let written = scope::written();
+        let fresh = if written != self.heard { scope::bars() } else { [0.; BARS] };
+        self.heard = written;
+        for ((bar, peak), new) in self.bars.iter_mut().zip(&mut self.peaks).zip(fresh) {
+            *bar = new.max(*bar - 0.09);
+            *peak = bar.max(*peak - 0.025);
+        }
+    }
+
+    /// Winamp's spectrum analyser, 76 by 16 skin pixels, in the skin's colors.
+    fn analyser(&self, scale: u32) -> AnyElement {
+        let colors = self.skin.vis;
+        let (bars, peaks) = (self.bars, self.peaks);
+        let k = scale as f32;
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let mut block = |x: usize, y: usize, w: usize, h: usize, rgb: [u8; 3]| {
+                    let from = point(
+                        bounds.origin.x + px(x as f32 * k),
+                        bounds.origin.y + px(y as f32 * k),
+                    );
+                    let area = Bounds::new(from, size(px(w as f32 * k), px(h as f32 * k)));
+                    window.paint_quad(fill(area, color(rgb)));
+                };
+                block(0, 0, 76, 16, colors[0]);
+                for y in (1..16).step_by(2) {
+                    for x in (0..76).step_by(2) {
+                        block(x, y, 1, 1, colors[1]);
+                    }
+                }
+                for (i, (bar, peak)) in bars.iter().zip(peaks).enumerate() {
+                    for row in 16 - (bar * 16.).round() as usize..16 {
+                        block(i * 4, row, 3, 1, colors[2 + row]);
+                    }
+                    let top = (peak * 16.).round() as usize;
+                    if top > 0 {
+                        block(i * 4, 16 - top, 3, 1, colors[23]);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .left(px(24. * k))
+        .top(px(43. * k))
+        .w(px(76. * k))
+        .h(px(16. * k))
+        .into_any_element()
     }
 
     /// Redraws a few times a second for the clock and the title, follows the "Always on top"
     /// setting, and remembers where the window was left and how big it is.
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    /// Returns how long to wait before the next step: shorter while the analyser is moving.
+    fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
+        let idle = Duration::from_millis(100);
         let Some(root) = self.root.upgrade() else {
-            return;
+            return idle;
         };
+        let moving = root.read(cx).status.playing && !self.shaded;
+        if moving {
+            self.animate();
+        }
         let pinned = root.read(cx).settings.mini.pinned;
         if pinned != self.pinned {
             self.pinned = pinned;
@@ -506,6 +574,7 @@ impl MiniPlayer {
             });
         }
         cx.notify();
+        if moving { Duration::from_millis(40) } else { idle }
     }
 
     fn snapshot(&self, cx: &App) -> Snap {
@@ -568,7 +637,9 @@ impl MiniPlayer {
             list.push(transport(Btn::Play, 39., 23));
             list.push(transport(Btn::Pause, 62., 46));
             list.push(transport(Btn::Stop, 85., 69));
-            list.push(transport(Btn::Next, 108., 92));
+            let mut next = transport(Btn::Next, 108., 92);
+            next.size.0 = 22.;
+            list.push(next);
             list.push(Spec {
                 button: Btn::Eject,
                 at: (136., 89.),
@@ -651,6 +722,11 @@ impl MiniPlayer {
         if !self.shaded && inside((10., 47., 8., 8.), x, y) {
             self.size.next();
             cx.notify();
+            return;
+        }
+        // Its A keeps the window on top.
+        if !self.shaded && inside((10., 33., 8., 7.), x, y) {
+            self.toggle_pin(cx);
             return;
         }
         let snap = self.snapshot(cx);
@@ -935,6 +1011,9 @@ impl MiniPlayer {
             let total = chars.len();
             let start = (self.started.elapsed().as_millis() / 250) as usize % total;
             chars = (0..CELLS).map(|i| chars[(start + i) % total]).collect();
+        } else {
+            // The whole title box is drawn in the skin's font, empty cells too.
+            chars.resize(CELLS, ' ');
         }
         chars
     }
@@ -965,7 +1044,11 @@ impl Render for MiniPlayer {
         layers.push(draw("titlebar", (27, if active { 0 } else { 15 }, 275, 14), (0., 0.)));
 
         if !self.shaded {
-            // The D of the clutter bar lights up at 2x and bigger.
+            // The clutter bar. Its A is lit while pinned, its D at 2x and bigger.
+            layers.push(draw("titlebar", (304, 0, 8, 43), (10., 22.)));
+            if self.pinned {
+                layers.push(draw("titlebar", (312, 55, 8, 7), (10., 33.)));
+            }
             if scale >= 2 {
                 layers.push(draw("titlebar", (328, 69, 8, 8), (10., 47.)));
             }
@@ -979,7 +1062,7 @@ impl Render for MiniPlayer {
                 [10; 4]
             };
             for (digit, x) in digits.iter().zip([48., 60., 78., 90.]) {
-                layers.push(draw("numbers", (*digit as u32 * 9, 0, 9, 13), (x, 26.)));
+                layers.push(draw(skin.digits(), (*digit as u32 * 9, 0, 9, 13), (x, 26.)));
             }
             // Play, pause or stop mark, and the mono and stereo lamps.
             let mark = if !snap.has {
@@ -991,11 +1074,31 @@ impl Render for MiniPlayer {
             };
             layers.push(draw("playpaus", (mark, 0, 9, 9), (26., 28.)));
             layers.push(draw("monoster", (0, if snap.has { 0 } else { 12 }, 29, 12), (239., 41.)));
-            layers.push(draw("monoster", (29, 12, 29, 12), (212., 41.)));
+            layers.push(draw("monoster", (29, 12, 27, 12), (212., 41.)));
             // Title.
             let text = if snap.has { snap.text.as_str() } else { "ASAPH" };
             let chars = self.marquee(text);
-            layers.extend(bitmap_text(&skin, scale, &chars, (111., 24.)).into_iter().map(Some));
+            layers.extend(bitmap_text(&skin, scale, &chars, (111., 27.)).into_iter().map(Some));
+
+            // Bitrate and sample rate.
+            let (kbps, khz) = scope::readout();
+            if snap.has && kbps > 0 {
+                for (value, x) in [(format!("{kbps:>3}"), 111.), (format!("{khz:>2}"), 156.)] {
+                    let chars: Vec<char> = value.chars().collect();
+                    layers.extend(bitmap_text(&skin, scale, &chars, (x, 43.)).into_iter().map(Some));
+                }
+            }
+
+            // The analyser, blank when stopped.
+            if snap.has && (snap.playing || snap.position > 0) {
+                layers.push(Some(self.analyser(scale)));
+            }
+
+            // Balance: the app has none, so it rests in the middle. Skins without a
+            // balance.bmp use the volume sheet for it.
+            let balance = if skin.has("balance") { "balance" } else { "volume" };
+            layers.push(draw(balance, (9, 0, 38, 13), (177., 57.)));
+            layers.push(draw(balance, (15, 422, 14, 11), (189., 58.)));
 
             // Volume slider.
             let level = self.level.unwrap_or(snap.volume);
@@ -1525,9 +1628,11 @@ impl Panel {
             let db = crate::eq::response(&gains, &crate::eq::Character::NONE, frequency);
             let max = crate::eq::MAX_DB;
             let y = (9. - db.clamp(-max, max) / max * 9.).round().clamp(0., 18.) as u32;
-            let rgb = skin
-                .pixel("eqmain", 115, 294 + y)
-                .map_or(Hsla::from(gpui::rgb(0x00ff00)), |p| color([p[0], p[1], p[2]]));
+            // Short eqmain sheets have no graph colors, and Winamp then draws no curve.
+            let Some(p) = skin.pixel("eqmain", 115, 294 + y) else {
+                break;
+            };
+            let rgb = color([p[0], p[1], p[2]]);
             layers.push(Some(
                 div()
                     .absolute()
@@ -1710,6 +1815,14 @@ impl Panel {
             .chars()
             .collect();
         layers.extend(bitmap_text(skin, scale, &text, (132., h - 38. + 10.)).into_iter().map(Some));
+        // The playing song's time, in the small box under it.
+        if current.is_some() {
+            let seconds = position / 1000;
+            let time: Vec<char> = format!("{:02}:{:02}", seconds / 60, seconds % 60)
+                .chars()
+                .collect();
+            layers.extend(bitmap_text(skin, scale, &time, (191., h - 15.)).into_iter().map(Some));
+        }
         layers
     }
 

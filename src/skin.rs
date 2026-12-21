@@ -11,6 +11,12 @@ use image::{Frame, RgbaImage};
 
 /// The skin that ships with the app, used until the user picks another one.
 const DEFAULT: &[u8] = include_bytes!("../assets/mini/default.wsz");
+/// Winamp's classic skin, which fills in what a user's skin leaves out. It is not part of the
+/// project: without assets/mini/base.wsz the built-in skin fills in instead (see build.rs).
+#[cfg(classic_base)]
+const BASE: &[u8] = include_bytes!("../assets/mini/base.wsz");
+#[cfg(not(classic_base))]
+const BASE: &[u8] = DEFAULT;
 /// The folder every skin the user adds is kept in, one `<name>.wsz` file each.
 const LIBRARY: &str = "mini-skins";
 /// A small text file holding the name of the skin in use. No file means the built-in skin.
@@ -27,11 +33,21 @@ const FILE_LIMIT: u64 = 24 * 1024 * 1024;
 const SHEET_LIMIT: u64 = 8 * 1024 * 1024;
 
 /// The sprite sheets the mini player and its equalizer and playlist windows draw from.
-const SHEETS: [&str; 12] = [
+const SHEETS: [&str; 14] = [
     "main", "titlebar", "cbuttons", "shufrep", "posbar", "volume", "numbers", "text", "playpaus",
-    "eqmain", "pledit", "eq_ex",
+    "eqmain", "pledit", "eq_ex", "balance", "nums_ex",
 ];
 const EXTRA: [&str; 1] = ["monoster"];
+
+/// Winamp's own analyser colors, used when a skin has no viscolor.txt: the background, its
+/// dots, sixteen bar colors from the top down, five for the oscilloscope and the peaks.
+const VIS: [[u8; 3]; 24] = [
+    [0, 0, 0], [24, 33, 41], [239, 49, 16], [206, 41, 16], [214, 90, 0], [214, 102, 0],
+    [214, 115, 0], [198, 123, 8], [222, 165, 24], [214, 181, 33], [189, 222, 41],
+    [148, 222, 33], [41, 206, 16], [50, 190, 16], [57, 181, 16], [49, 156, 8], [41, 148, 0],
+    [24, 132, 8], [255, 255, 255], [214, 214, 222], [181, 189, 189], [160, 170, 175],
+    [148, 156, 165], [150, 150, 150],
+];
 
 type Key = (&'static str, u32, u32, u32, u32, u32);
 
@@ -60,6 +76,8 @@ pub struct Skin {
     sheets: HashMap<&'static str, RgbaImage>,
     cut: Mutex<HashMap<Key, Arc<RenderImage>>>,
     pub playlist: PlaylistColors,
+    /// The analyser's colors, from viscolor.txt.
+    pub vis: [[u8; 3]; 24],
     /// The windows' shapes from the skin's region.txt, for skins that are not rectangles.
     pub regions: Regions,
 }
@@ -235,9 +253,86 @@ fn parse_playlist(text: &str) -> PlaylistColors {
     colors
 }
 
+/// Each line of viscolor.txt is `r,g,b`, usually with a comment after it.
+fn parse_vis(text: &str) -> [[u8; 3]; 24] {
+    let mut colors = VIS;
+    let lines = text.lines().filter_map(|line| {
+        let mut numbers = line
+            .split("//")
+            .next()?
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|field| !field.is_empty())
+            .map(|field| field.parse::<u8>().unwrap_or(u8::MAX));
+        Some([numbers.next()?, numbers.next()?, numbers.next()?])
+    });
+    for (slot, color) in colors.iter_mut().zip(lines) {
+        *slot = color;
+    }
+    colors
+}
+
+/// A rectangle of a sheet. Many skins ship sheets a few pixels short (a 4 pixel high position
+/// bar, say), and Winamp draws what there is, so the part outside is left see-through. `None`
+/// only when nothing of the rectangle is on the sheet.
+fn crop(source: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Option<RgbaImage> {
+    if w == 0 || h == 0 || x >= source.width() || y >= source.height() {
+        return None;
+    }
+    let (have_w, have_h) = (w.min(source.width() - x), h.min(source.height() - y));
+    let part = image::imageops::crop_imm(source, x, y, have_w, have_h).to_image();
+    if (have_w, have_h) == (w, h) {
+        return Some(part);
+    }
+    let mut whole = RgbaImage::new(w, h);
+    image::imageops::replace(&mut whole, &part, 0, 0);
+    Some(whole)
+}
+
+/// How many bytes a BMP is short of what its header promises.
+fn missing_bytes(data: &[u8]) -> Option<usize> {
+    let word = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let (offset, width, height) = (word(10)?, word(18)?, (word(22)? as i32).unsigned_abs());
+    let bits = u64::from(word(28)? & 0xFFFF);
+    let row = (u64::from(width) * bits).div_ceil(32) * 4;
+    let need = u64::from(offset).checked_add(row.checked_mul(u64::from(height))?)?;
+    if need > SHEET_LIMIT {
+        return None;
+    }
+    (need as usize).checked_sub(data.len()).filter(|n| *n > 0)
+}
+
+/// Decodes a sheet as forgivingly as Winamp does.
+fn decode_sheet(mut data: Vec<u8>) -> Option<RgbaImage> {
+    let bmp = |data: &[u8]| image::load_from_memory_with_format(data, image::ImageFormat::Bmp).ok();
+    let decoded = bmp(&data)
+        .or_else(|| {
+            // Some skin tools cut the end off their BMPs.
+            let missing = missing_bytes(&data)?;
+            data.resize(data.len() + missing, 0);
+            bmp(&data)
+        })
+        // Others saved a PNG or a JPEG and called it .bmp.
+        .or_else(|| image::load_from_memory(&data).ok())?;
+    let mut sheet = decoded.to_rgba8();
+    // Winamp has no transparency inside a sheet.
+    for pixel in sheet.pixels_mut() {
+        pixel.0[3] = u8::MAX;
+    }
+    Some(sheet)
+}
+
 impl Skin {
+    pub fn has(&self, sheet: &str) -> bool {
+        self.sheets.contains_key(sheet)
+    }
+
+    /// The clock's digits. A skin may give them as nums_ex.bmp instead of numbers.bmp.
+    pub fn digits(&self) -> &'static str {
+        if self.has("nums_ex") { "nums_ex" } else { "numbers" }
+    }
+
     /// One rectangle of a sheet as an image, or `None` when the skin lacks that sheet or the
-    /// rectangle falls outside it (some skins ship smaller or partial sheets).
+    /// rectangle is wholly outside it.
     pub fn sprite(&self, sheet: &'static str, x: u32, y: u32, w: u32, h: u32) -> Option<Arc<RenderImage>> {
         self.sprite_at(sheet, x, y, w, h, 1)
     }
@@ -261,10 +356,7 @@ impl Skin {
             return Some(found.clone());
         }
         let source = self.sheets.get(sheet)?;
-        if w == 0 || h == 0 || x.checked_add(w)? > source.width() || y.checked_add(h)? > source.height() {
-            return None;
-        }
-        let mut piece = image::imageops::crop_imm(source, x, y, w, h).to_image();
+        let mut piece = crop(source, x, y, w, h)?;
         if scale > 1 {
             piece = image::imageops::resize(
                 &piece,
@@ -295,10 +387,9 @@ impl Skin {
             let Some(source) = self.sheets.get(sheet) else {
                 return;
             };
-            if x + w > source.width() || y + h > source.height() {
+            let Some(piece) = crop(source, x, y, w, h) else {
                 return;
-            }
-            let piece = image::imageops::crop_imm(source, x, y, w, h).to_image();
+            };
             image::imageops::overlay(&mut canvas, &piece, at_x, at_y);
         };
         put("titlebar", (27, 0, 275, 14), (0, 0));
@@ -314,9 +405,15 @@ impl Skin {
         put("shufrep", (0, 0, 28, 15), (210, 89));
         put("shufrep", (0, 61, 23, 12), (219, 58));
         put("shufrep", (23, 61, 23, 12), (242, 58));
+        put("titlebar", (304, 0, 8, 43), (10, 22));
+        put("monoster", (29, 12, 27, 12), (212, 41));
+        put("monoster", (0, 0, 29, 12), (239, 41));
+        let balance = if self.has("balance") { "balance" } else { "volume" };
+        put(balance, (9, 0, 38, 13), (177, 57));
+        put(balance, (15, 422, 14, 11), (189, 58));
         // The clock, showing 03:21.
         for (digit, x) in [(0, 48), (3, 60), (2, 78), (1, 90)] {
-            put("numbers", (digit * 9, 0, 9, 13), (x, 26));
+            put(self.digits(), (digit * 9, 0, 9, 13), (x, 26));
         }
         let mut piece = image::imageops::resize(
             &canvas,
@@ -339,13 +436,50 @@ impl Skin {
     }
 }
 
-/// Reads a skin from the bytes of a .wsz file. Returns `None` when it is not a usable classic
-/// skin (the main window sheet has to be there at the usual size).
+/// Reads a skin from the bytes of a .wsz file and gives it the base skin's sheets for the
+/// ones it does not have, as Winamp does. Many skins only redraw the main
+/// window, and without this their equalizer and playlist come up black.
 pub fn load(bytes: &[u8]) -> Option<Skin> {
+    let (mut skin, has_colors) = parse_archive(bytes)?;
+    let missing: Vec<&'static str> = SHEETS
+        .into_iter()
+        .chain(EXTRA)
+        .filter(|&sheet| {
+            !skin.has(sheet)
+                && match sheet {
+                    // Optional: without them the volume and numbers sheets do the job.
+                    "balance" | "nums_ex" => false,
+                    // The rolled-up bar goes with the equalizer it was drawn for.
+                    "eq_ex" => !skin.has("eqmain"),
+                    _ => true,
+                }
+        })
+        .collect();
+    if !missing.is_empty() {
+        let (mut base, _) = parse_archive(BASE).or_else(|| parse_archive(DEFAULT))?;
+        // A borrowed playlist window wants its own colors, unless the skin names some.
+        if !has_colors && missing.contains(&"pledit") {
+            skin.playlist = base.playlist;
+        }
+        for sheet in missing {
+            if let Some(image) = base.sheets.remove(sheet) {
+                skin.sheets.insert(sheet, image);
+            }
+        }
+    }
+    Some(skin)
+}
+
+/// Reads only what the .wsz file itself holds, and whether it has a pledit.txt. Returns `None`
+/// when it is not a usable classic skin (the main window sheet has to be there at the usual
+/// size).
+fn parse_archive(bytes: &[u8]) -> Option<(Skin, bool)> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut sheets: HashMap<&'static str, RgbaImage> = HashMap::new();
     let mut playlist = PlaylistColors::default();
+    let mut has_colors = false;
     let mut regions = Regions::default();
+    let mut vis = VIS;
     for index in 0..zip.len() {
         let Ok(file) = zip.by_index(index) else {
             continue;
@@ -364,6 +498,7 @@ pub fn load(bytes: &[u8]) -> Option<Skin> {
             let mut data = Vec::new();
             if file.take(SHEET_LIMIT).read_to_end(&mut data).is_ok() {
                 playlist = parse_playlist(&String::from_utf8_lossy(&data));
+                has_colors = true;
             }
             continue;
         }
@@ -372,6 +507,13 @@ pub fn load(bytes: &[u8]) -> Option<Skin> {
             if file.take(SHEET_LIMIT).read_to_end(&mut data).is_ok() {
                 let text = String::from_utf8_lossy(&data);
                 regions = parse_regions(text.strip_prefix('\u{feff}').unwrap_or(&text));
+            }
+            continue;
+        }
+        if name == "viscolor.txt" {
+            let mut data = Vec::new();
+            if file.take(SHEET_LIMIT).read_to_end(&mut data).is_ok() {
+                vis = parse_vis(&String::from_utf8_lossy(&data));
             }
             continue;
         }
@@ -388,20 +530,22 @@ pub fn load(bytes: &[u8]) -> Option<Skin> {
         if file.take(SHEET_LIMIT).read_to_end(&mut data).is_err() {
             continue;
         }
-        if let Ok(decoded) = image::load_from_memory_with_format(&data, image::ImageFormat::Bmp) {
-            sheets.insert(sheet, decoded.to_rgba8());
+        if let Some(decoded) = decode_sheet(data) {
+            sheets.insert(sheet, decoded);
         }
     }
     let main = sheets.get("main")?;
     if main.width() < 275 || main.height() < 116 {
         return None;
     }
-    Some(Skin {
+    let skin = Skin {
         sheets,
         cut: Mutex::new(HashMap::new()),
         playlist,
+        vis,
         regions,
-    })
+    };
+    Some((skin, has_colors))
 }
 
 /// The skins the user has added and which one is in use. Read from disk once and then kept

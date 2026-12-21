@@ -13,6 +13,7 @@ mod lottie;
 mod lyrics;
 mod media;
 mod native;
+mod scope;
 mod settings;
 mod skin;
 mod storage;

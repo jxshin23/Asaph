@@ -217,10 +217,12 @@ impl Root {
             .filter(|item| item.track_id.is_some())
             .cloned()
             .collect();
-        let index = queue
+        // Counted rather than looked up by id: a list can hold the same track more than once, and
+        // the queue has to carry on from the copy that was clicked.
+        let index = items[..index]
             .iter()
-            .position(|item| item.id == chosen_id)
-            .unwrap_or(0);
+            .filter(|item| item.track_id.is_some())
+            .count();
         let request = self.now.as_ref().map_or(0, |now| now.request + 1);
 
         let (queue, index) = match source {
