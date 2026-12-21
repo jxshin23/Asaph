@@ -46,7 +46,7 @@ The SoundCloud website is a full browser tab. Asaph is a single small app that o
 
 **Make it yours**
 - Light and dark themes, an **accent color** and a **custom background** (a solid color, or a picture with its own opacity and blur), all with a color picker
-- Five app icons or your own picture, used for the window, the taskbar, the tray and the shortcuts
+- Fourteen app icons or your own picture, used for the window, the taskbar, the tray and the shortcuts
 - Interface zoom, macOS-style or Windows-style window buttons on either side, a vertical volume slider, and switches for the Feed, Likes and Library tabs
 - English, Russian, Português (Brasil) and Español (Latinoamérica)
 - Close to tray, start minimized, and **streamer mode** that hides the window from screen sharing

@@ -461,7 +461,7 @@ pub struct Root {
     settings_screen: settings::Screen,
     rpc_details: gpui::Entity<input::TextInput>,
     rpc_state: gpui::Entity<input::TextInput>,
-    icon_images: Vec<[Arc<gpui::Image>; 2]>,
+    icon_images: settings::IconImages,
     /// The picture the user added as the app icon, if any.
     custom_icon: Option<Arc<gpui::Image>>,
     /// The picture chosen as the app background, already blurred as the settings ask.
@@ -716,7 +716,7 @@ impl Root {
             width_input: cx.new(|cx| input::TextInput::new("1240", 4, cx)),
             rpc_state: cx
                 .new(|cx| input::TextInput::new("{artist}", crate::settings::TEMPLATE_MAX, cx)),
-            icon_images: settings::icon_images(window.scale_factor()),
+            icon_images: settings::IconImages::new(window.scale_factor()),
             custom_icon: settings::custom_image(window.scale_factor()),
             bg_image: None,
             bg_gen: 0,
@@ -3856,10 +3856,7 @@ impl Root {
     fn app_icon_image(&self) -> Option<Arc<gpui::Image>> {
         match self.settings.app_icon {
             crate::settings::AppIcon::Custom => self.custom_icon.clone(),
-            icon => self
-                .icon_images
-                .get(settings::icon_index(icon))
-                .map(|pair| pair[1].clone()),
+            icon => self.icon_images.large(icon),
         }
     }
 

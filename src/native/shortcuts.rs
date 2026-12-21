@@ -22,7 +22,7 @@ use super::rgba;
 use crate::settings::AppIcon;
 
 /// The icon built into the executable; shortcuts for it point back at the executable.
-const BUILT_IN: AppIcon = AppIcon::Three;
+const BUILT_IN: AppIcon = AppIcon::Original;
 const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 const MAX_PATH: usize = 32 * 1024;
 
@@ -72,36 +72,26 @@ fn update(icon: AppIcon) -> Option<()> {
     Some(())
 }
 
-/// Each variant has its own file: the shell caches icons by path, so rewriting one file in place
-/// would keep showing the old picture.
+/// Each picture has its own file: the shell caches icons by path, so rewriting one file in place
+/// would keep showing the old picture. The name follows the picture's bytes, which also means a
+/// file that is already there is the right one and the picture is not encoded again at every
+/// launch (encoding resizes it eight times).
 fn icon_file(icon: AppIcon) -> Option<PathBuf> {
-    let custom: String;
-    let name: &str = match icon {
-        AppIcon::Custom => {
-            // A new picture gets a new file name, because the shell caches icons by path.
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::hash::DefaultHasher::new();
-            super::custom_icon_bytes()?.hash(&mut hasher);
-            custom = format!("appicon-custom-{:x}.ico", hasher.finish());
-            &custom
-        }
-        AppIcon::One => "appicon-1.ico",
-        AppIcon::Two => "appicon-2.ico",
-        AppIcon::Three => "appicon-3.ico",
-        AppIcon::Four => "appicon-4.ico",
-        AppIcon::Five => "appicon-5.ico",
-        AppIcon::Six => "appicon-6.ico",
-        AppIcon::Seven => "appicon-7.ico",
-        AppIcon::Eight => "appicon-8.ico",
-    };
-    let path = crate::storage::path(name).ok()?;
-    let ico = encode(icon)?;
-    if std::fs::read(&path).ok().as_deref() != Some(ico.as_slice()) {
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        let tmp = path.with_extension("ico.tmp");
-        std::fs::write(&tmp, &ico).ok()?;
-        std::fs::rename(&tmp, &path).ok()?;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    match icon.picture() {
+        Some(bytes) => bytes.hash(&mut hasher),
+        None => super::custom_icon_bytes()?.hash(&mut hasher),
     }
+    let path = crate::storage::path(&format!("appicon-{:x}.ico", hasher.finish())).ok()?;
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+        return Some(path);
+    }
+    let ico = encode(icon)?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let tmp = path.with_extension("ico.tmp");
+    std::fs::write(&tmp, &ico).ok()?;
+    std::fs::rename(&tmp, &path).ok()?;
     Some(path)
 }
 
@@ -225,7 +215,7 @@ mod tests {
 
     #[test]
     fn ico_lists_every_size_as_png() {
-        let ico = encode(AppIcon::One).unwrap();
+        let ico = encode(AppIcon::Original).unwrap();
         assert_eq!(&ico[..4], &[0, 0, 1, 0]);
         assert_eq!(u16::from_le_bytes([ico[4], ico[5]]) as usize, SIZES.len());
         for (i, size) in SIZES.iter().enumerate() {
@@ -247,7 +237,7 @@ mod tests {
         let other = dir.path().join("other.exe");
         std::fs::write(&other, b"").unwrap();
         let ico = dir.path().join("icon.ico");
-        std::fs::write(&ico, encode(AppIcon::Two).unwrap()).unwrap();
+        std::fs::write(&ico, encode(AppIcon::Disc(0)).unwrap()).unwrap();
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let make = |name: &str, to: &Path| {

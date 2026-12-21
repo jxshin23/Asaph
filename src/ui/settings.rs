@@ -6,7 +6,8 @@ use gpui::{
 
 use super::{Root, Updating, artwork, switch};
 use crate::settings::{
-    AppIcon, BackgroundMode, Buttons, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
+    AppIcon, BUNDLED_ICONS, BackgroundMode, Buttons, Lang, OnPause, Settings, Side, StatusText,
+    Theme, Timer,
 };
 use crate::theme;
 
@@ -18,15 +19,6 @@ const INSET: f32 = 10.;
 const ROW: f32 = 46.;
 const PILL: f32 = 12.;
 const SLIDE: Duration = Duration::from_millis(320);
-/// Icons 1, 2, 3 and 4 were the same picture, so only one of them is offered.
-pub const ICONS: [AppIcon; 5] = [
-    AppIcon::Three,
-    AppIcon::Five,
-    AppIcon::Six,
-    AppIcon::Seven,
-    AppIcon::Eight,
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Main,
@@ -41,21 +33,6 @@ fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
         Lang::En => en,
         Lang::Ru => ru_text,
         Lang::PtBr | Lang::EsLa => crate::i18n::tr(en),
-    }
-}
-
-pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
-    match icon {
-        AppIcon::One => include_bytes!("../../assets/appicons/1.png"),
-        AppIcon::Two => include_bytes!("../../assets/appicons/2.png"),
-        AppIcon::Three => include_bytes!("../../assets/appicons/3.png"),
-        AppIcon::Four => include_bytes!("../../assets/appicons/4.png"),
-        AppIcon::Five => include_bytes!("../../assets/appicons/5.png"),
-        AppIcon::Six => include_bytes!("../../assets/appicons/6.png"),
-        AppIcon::Seven => include_bytes!("../../assets/appicons/7.png"),
-        AppIcon::Eight => include_bytes!("../../assets/appicons/8.png"),
-        // Never drawn from here: the picture the user added is loaded from disk.
-        AppIcon::Custom => include_bytes!("../../assets/appicons/3.png"),
     }
 }
 
@@ -78,25 +55,51 @@ fn sharp(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-pub fn icon_images(scale: f32) -> Vec<[std::sync::Arc<gpui::Image>; 2]> {
-    let image = |bytes: &'static [u8], size: f32| {
-        let pixels = (size * scale.clamp(1., 4.)).round() as u32;
-        let data = sharp(bytes, pixels).unwrap_or_else(|| bytes.to_vec());
-        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, data))
-    };
-    ICONS
-        .iter()
-        .map(|icon| {
-            let bytes = icon_bytes(*icon);
-            [image(bytes, ICON_SMALL), image(bytes, APP_ICON - 10.)]
-        })
-        .collect()
-}
-
 const ICON_SMALL: f32 = 24.;
 
-pub(super) fn icon_index(icon: AppIcon) -> usize {
-    ICONS.iter().position(|item| *item == icon).unwrap_or(0)
+/// The app icon pictures, sized for the settings row, the picker and the header. Each size is
+/// made the first time it is drawn: resizing every icon when the app starts would spend CPU and
+/// memory on pictures that are never shown.
+pub struct IconImages {
+    scale: f32,
+    small: [std::cell::OnceCell<std::sync::Arc<gpui::Image>>; BUNDLED_ICONS],
+    large: [std::cell::OnceCell<std::sync::Arc<gpui::Image>>; BUNDLED_ICONS],
+}
+
+impl IconImages {
+    pub fn new(scale: f32) -> Self {
+        Self {
+            scale,
+            small: std::array::from_fn(|_| std::cell::OnceCell::new()),
+            large: std::array::from_fn(|_| std::cell::OnceCell::new()),
+        }
+    }
+
+    /// For the row in the settings. `None` for the user's own picture, which is kept apart.
+    pub fn small(&self, icon: AppIcon) -> Option<std::sync::Arc<gpui::Image>> {
+        self.picture(&self.small, icon, ICON_SMALL)
+    }
+
+    /// For the picker and the logo in the header.
+    pub fn large(&self, icon: AppIcon) -> Option<std::sync::Arc<gpui::Image>> {
+        self.picture(&self.large, icon, APP_ICON - 10.)
+    }
+
+    fn picture(
+        &self,
+        cells: &[std::cell::OnceCell<std::sync::Arc<gpui::Image>>],
+        icon: AppIcon,
+        size: f32,
+    ) -> Option<std::sync::Arc<gpui::Image>> {
+        let bytes = icon.picture()?;
+        let cell = cells.get(icon.index()?)?;
+        let image = cell.get_or_init(|| {
+            let pixels = (size * self.scale.clamp(1., 4.)).round() as u32;
+            let data = sharp(bytes, pixels).unwrap_or_else(|| bytes.to_vec());
+            std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, data))
+        });
+        Some(image.clone())
+    }
 }
 
 fn glyph(path: &'static str) -> gpui::Svg {
@@ -432,11 +435,17 @@ fn link(
 }
 
 fn icon_image(icon: AppIcon, size: f32, root: &Root) -> impl IntoElement {
-    let variant = usize::from(size > ICON_SMALL);
-    img(root.icon_images[icon_index(icon)][variant].clone())
-        .size(px(size))
-        .rounded(px(size * 0.22))
-        .flex_none()
+    let picture = match icon {
+        AppIcon::Custom => root.custom_icon.clone(),
+        icon if size > ICON_SMALL => root.icon_images.large(icon),
+        icon => root.icon_images.small(icon),
+    };
+    div().flex_none().size(px(size)).children(picture.map(|picture| {
+        img(picture)
+            .size(px(size))
+            .rounded(px(size * 0.22))
+            .flex_none()
+    }))
 }
 
 fn back(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
@@ -962,13 +971,16 @@ fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             )
             .into_any_element()
     };
-    let mut tiles: Vec<AnyElement> = ICONS
-        .iter()
+    let mut tiles: Vec<AnyElement> = AppIcon::bundled()
         .enumerate()
-        .map(|(index, &icon)| tile(index, icon, root.icon_images[index][1].clone()))
+        .filter_map(|(index, icon)| Some(tile(index, icon, root.icon_images.large(icon)?)))
         .collect();
     if let Some(picture) = root.custom_icon.clone() {
-        tiles.push(tile(ICONS.len(), AppIcon::Custom, picture));
+        tiles.push(tile(BUNDLED_ICONS, AppIcon::Custom, picture));
+    }
+    // Empty slots keep the last row in the same columns as the rows above it.
+    while tiles.len() % ICON_COLUMNS != 0 {
+        tiles.push(div().flex_none().size(px(APP_ICON)).into_any_element());
     }
     let add_id = "app-icon-add";
     let add_hover = root.fades.value(add_id);
@@ -1320,6 +1332,8 @@ fn mini_skin_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
 }
 
 const APP_ICON: f32 = 70.;
+/// How many icons fit in a row of the picker.
+const ICON_COLUMNS: usize = 4;
 
 const ACCENTS: [u32; 10] = [
     0xff5500, 0xff3b30, 0xff2d92, 0xaf52de, 0x5e5ce6, 0x0a84ff, 0x30c8d9, 0x30d158, 0xffd60a,

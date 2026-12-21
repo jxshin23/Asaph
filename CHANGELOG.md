@@ -6,9 +6,15 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.4.5
+## 2.5.0
+
+### Changed
+- The older built-in app icons are gone. If you had one of them selected, the app switches back to the default icon and keeps all your other settings
 
 ### New
+- Settings > App icon now has 13 new disc icons to choose from, next to the default icon. Add picture still lets you use your own picture
+- The app starts a little faster: app icon pictures are now prepared only when they are shown
+- Windows shortcuts (Start menu, desktop, pinned taskbar) no longer rebuild their icon file every time the app starts
 - Added a full Winamp-style mini player: a small borderless player you open with the button left of the minimize button. It controls the same music as the main window, has the play, pause, stop, previous and next buttons, a seek bar, a volume slider, a clock, shuffle and repeat, and scrolls long song titles
 - The mini player can be dragged anywhere and pinned on top of other windows (Settings > Mini player > Always on top). It remembers where you left it
 - Make it bigger or smaller, from 1x to 4x, with the size button in the mini player

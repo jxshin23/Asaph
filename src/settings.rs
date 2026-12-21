@@ -81,28 +81,95 @@ pub enum Buttons {
     Macos,
 }
 
+/// The app icon: the app's own picture, one of the discs that ship with the app, or a picture
+/// the user added. It is stored as text ("3", "disc-4", "custom"); anything unknown, such as an
+/// icon from an older version that no longer exists, falls back to the app's own picture instead
+/// of making the whole settings file unreadable.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(from = "serde_json::Value", into = "String")]
 pub enum AppIcon {
-    #[serde(rename = "1")]
-    One,
-    #[serde(rename = "2")]
-    Two,
+    /// The app's own icon, the one built into the executable.
     #[default]
-    #[serde(rename = "3")]
-    Three,
-    #[serde(rename = "4")]
-    Four,
-    #[serde(rename = "5")]
-    Five,
-    #[serde(rename = "6")]
-    Six,
-    #[serde(rename = "7")]
-    Seven,
-    #[serde(rename = "8")]
-    Eight,
+    Original,
+    /// One of the pictures in `DISCS`, by position.
+    Disc(u8),
     /// The picture the user added themselves, kept in the app's data folder.
-    #[serde(rename = "custom")]
     Custom,
+}
+
+/// The app's own icon picture.
+const ORIGINAL_ICON: &[u8] = include_bytes!("../assets/appicons/3.png");
+
+/// The pictures that ship with the app next to its own icon, in the order they are offered.
+const DISCS: [&[u8]; 13] = [
+    include_bytes!("../assets/appicons/disc-01.png"),
+    include_bytes!("../assets/appicons/disc-02.png"),
+    include_bytes!("../assets/appicons/disc-03.png"),
+    include_bytes!("../assets/appicons/disc-04.png"),
+    include_bytes!("../assets/appicons/disc-05.png"),
+    include_bytes!("../assets/appicons/disc-06.png"),
+    include_bytes!("../assets/appicons/disc-07.png"),
+    include_bytes!("../assets/appicons/disc-08.png"),
+    include_bytes!("../assets/appicons/disc-09.png"),
+    include_bytes!("../assets/appicons/disc-10.png"),
+    include_bytes!("../assets/appicons/disc-11.png"),
+    include_bytes!("../assets/appicons/disc-12.png"),
+    include_bytes!("../assets/appicons/disc-13.png"),
+];
+
+/// How many icons ship with the app, the app's own one included.
+pub const BUNDLED_ICONS: usize = DISCS.len() + 1;
+
+impl AppIcon {
+    /// Every icon that ships with the app, in the order the settings offer them.
+    pub fn bundled() -> impl Iterator<Item = AppIcon> {
+        std::iter::once(AppIcon::Original).chain((0..DISCS.len() as u8).map(AppIcon::Disc))
+    }
+
+    /// The position among `bundled()`; the user's own picture has none.
+    pub fn index(self) -> Option<usize> {
+        match self {
+            AppIcon::Original => Some(0),
+            AppIcon::Disc(n) if usize::from(n) < DISCS.len() => Some(usize::from(n) + 1),
+            _ => None,
+        }
+    }
+
+    /// The PNG of an icon that ships with the app; the user's own picture is read from disk.
+    pub fn picture(self) -> Option<&'static [u8]> {
+        match self {
+            AppIcon::Original => Some(ORIGINAL_ICON),
+            AppIcon::Disc(n) => DISCS.get(usize::from(n)).copied(),
+            AppIcon::Custom => None,
+        }
+    }
+}
+
+impl From<AppIcon> for String {
+    fn from(icon: AppIcon) -> String {
+        match icon {
+            // Kept as "3" so a settings file stays readable by the previous version.
+            AppIcon::Original => "3".to_owned(),
+            AppIcon::Disc(n) => format!("disc-{}", u32::from(n) + 1),
+            AppIcon::Custom => "custom".to_owned(),
+        }
+    }
+}
+
+impl From<serde_json::Value> for AppIcon {
+    fn from(value: serde_json::Value) -> AppIcon {
+        let Some(text) = value.as_str() else {
+            return AppIcon::Original;
+        };
+        if text == "custom" {
+            return AppIcon::Custom;
+        }
+        text.strip_prefix("disc-")
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| number.checked_sub(1))
+            .filter(|index| *index < DISCS.len())
+            .map_or(AppIcon::Original, |index| AppIcon::Disc(index as u8))
+    }
 }
 
 /// What is behind the app: the standard dark or light background, one solid color of the
@@ -450,13 +517,6 @@ pub fn load() -> Settings {
     settings.dock = Dock::Wide;
     settings.content_bar = false;
     settings.appearance.tidy();
-    // App icons 1, 2 and 4 were the same picture as 3 and are gone from the list.
-    if matches!(
-        settings.app_icon,
-        AppIcon::One | AppIcon::Two | AppIcon::Four
-    ) {
-        settings.app_icon = AppIcon::Three;
-    }
     settings
 }
 
@@ -520,6 +580,23 @@ fn save(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_icon_reads_old_and_unknown_values() {
+        let read = |text: &str| serde_json::from_str::<AppIcon>(text).unwrap();
+        // Icons 1 to 8 of older versions are gone; they must not break the settings file.
+        assert!(read("\"3\"") == AppIcon::Original);
+        assert!(read("\"6\"") == AppIcon::Original);
+        assert!(read("\"disc-5\"") == AppIcon::Disc(4));
+        assert!(read("\"disc-99\"") == AppIcon::Original);
+        assert!(read("\"custom\"") == AppIcon::Custom);
+        assert!(read("7") == AppIcon::Original);
+        for icon in AppIcon::bundled().chain([AppIcon::Custom]) {
+            let text = serde_json::to_string(&icon).unwrap();
+            assert!(read(&text) == icon);
+        }
+        assert!(AppIcon::bundled().count() == BUNDLED_ICONS);
+    }
+
     #[test]
     fn replace_preserves_unknown_fields() {
         let path = std::env::temp_dir().join(format!("scawe-settings-{}.json", std::process::id()));
