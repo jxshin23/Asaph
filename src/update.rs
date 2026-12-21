@@ -54,9 +54,16 @@ pub(crate) fn parse(version: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
+/// Where installers may be downloaded from. Versions before 2.5.0 were called Auralis and only
+/// accept download links under that name, so the release feed keeps using it (GitHub forwards
+/// it to this repository). The current name is accepted too.
+const SOURCES: [&str; 2] = [
+    "https://github.com/jxshin23/Asaph/releases/download/",
+    "https://github.com/jxshin23/Auralis/releases/download/",
+];
+
 fn trusted(url: &str) -> bool {
-    url.starts_with("https://github.com/jxshin23/Asaph/releases/download/")
-        && url.len() < 512
+    SOURCES.iter().any(|source| url.starts_with(source)) && url.len() < 512
 }
 
 pub fn check() -> Result<Option<Update>, String> {

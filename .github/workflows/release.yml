@@ -106,7 +106,9 @@ jobs:
           }
           $platform = [ordered]@{
             signature = $signature
-            url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name"
+            # Versions before 2.5.0 (named Auralis) only trust download links under the old repository
+            # name. GitHub forwards that name to this repository, so every version can update.
+            url = "https://github.com/jxshin23/Auralis/releases/download/$env:TAG/$name"
           }
           $feed = [ordered]@{
             version = $env:VERSION
