@@ -9,18 +9,8 @@ Use `###` for a group heading and `-` for each change. Keep each change to a lin
 ## 2.5.0
 
 ### New
+- changed the name of the app to Asaph
 - Settings > App icon now has 13 new disc icons to choose from, next to the default icon. Add picture still lets you use your own picture
-
-### Changed
-- The older built-in app icons are gone. If you had one of them selected, the app switches back to the default icon and keeps all your other settings
-
-### Improved
-- The app starts a little faster: app icon pictures are now prepared only when they are shown
-- Windows shortcuts (Start menu, desktop, pinned taskbar) no longer rebuild their icon file every time the app starts
-
-## 2.4.5
-
-### New
 - Added a full Winamp-style mini player: a small borderless player you open with the button left of the minimize button. It controls the same music as the main window, has the play, pause, stop, previous and next buttons, a seek bar, a volume slider, a clock, shuffle and repeat, and scrolls long song titles
 - The mini player can be dragged anywhere and pinned on top of other windows (Settings > Mini player > Always on top). It remembers where you left it
 - Make it bigger or smaller, from 1x to 4x, with the size button in the mini player
@@ -31,6 +21,13 @@ Use `###` for a group heading and `-` for each change. Keep each change to a lin
 - Added a color picker: click the color square next to the hex box in Settings > Colors & background and pick any color from a square of shades and a hue bar. It works for the accent color and the background color, and typing a hex code still works
 - Added App color for background pictures: with a custom picture you can now also change the color of the top bar, the player and the panels, with swatches, the picker or a hex code. Reset goes back to the default
 - Added a Refresh button to the left of Upload in the top bar
+
+### Changed
+- The older built-in app icons are gone. If you had one of them selected, the app switches back to the default icon and keeps all your other settings
+
+### Improved
+- The app starts a little faster: app icon pictures are now prepared only when they are shown
+- Windows shortcuts (Start menu, desktop, pinned taskbar) no longer rebuild their icon file every time the app starts
 
 ### Fixed
 - Refresh now reloads the page you are on: on a profile it also reloads the open tab (Tracks, Likes, Reposts and so on), and on a track it keeps your comment sort order
