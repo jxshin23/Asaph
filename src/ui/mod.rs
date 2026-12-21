@@ -59,7 +59,9 @@ const IMAGE_WORKERS: usize = 2;
 const UPDATE_COOLDOWN: Duration = Duration::from_secs(30);
 /// How often new notifications and messages are looked for in the background.
 const ACTIVITY_POLL: Duration = Duration::from_secs(60);
-const IMAGE_CAP: usize = 320;
+const IMAGE_CAP: usize = 240;
+/// How many bytes of downloaded cover files are kept (small JPEGs, about 20 KB each).
+const COVER_BYTES: usize = 12 * 1024 * 1024;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);
 const HERO_CAP: usize = 12;
 const STATUS_POLL: Duration = Duration::from_millis(100);
@@ -364,6 +366,9 @@ pub struct Root {
     session: Arc<Session>,
     library: Library,
     images: HashMap<String, Thumbs>,
+    /// Covers as they were downloaded. A cover that was let go while scrolling is rebuilt from
+    /// here instead of being downloaded again.
+    cover_bytes: cache::Cache<Vec<u8>>,
     wanted: std::cell::RefCell<Vec<String>>,
     /// The last frame each not-yet-loaded cover was on screen, so covers that were scrolled past
     /// before their turn are skipped instead of downloaded.
@@ -601,10 +606,9 @@ impl Root {
         let first_run = crate::settings::first_run();
         crate::lottie::set_scale(window.scale_factor());
         crate::lottie::warm(&[14., 15., 16., 18.]);
-        let zoom = crate::settings::load()
-            .zoom
-            .unwrap_or(1.)
-            .clamp(ZOOM_MIN, ZOOM_MAX);
+        // Read once: the settings file used to be read and parsed three times while starting.
+        let loaded = crate::settings::load();
+        let zoom = loaded.zoom.unwrap_or(1.).clamp(ZOOM_MIN, ZOOM_MAX);
         if (zoom - 1.).abs() > 0.001 {
             window.set_zoom(zoom, cx);
         }
@@ -614,6 +618,7 @@ impl Root {
             session: Arc::new(account::saved_session(token::load())),
             library: Library::default(),
             images: HashMap::new(),
+            cover_bytes: cache::Cache::new(COVER_BYTES),
             wanted: std::cell::RefCell::new(Vec::new()),
             pending_seen: std::cell::RefCell::new(HashMap::new()),
             frame: 0,
@@ -698,8 +703,8 @@ impl Root {
             feed_reposts: true,
             viewport_h: 0.,
             feed_side: false,
-            settings: crate::settings::load(),
-            applied: crate::settings::load(),
+            settings: loaded.clone(),
+            applied: loaded,
             updating: Updating::Idle,
             checked_at: None,
             settings_open: false,
@@ -3382,20 +3387,31 @@ impl Root {
             }
             cx.spawn(async move |this, cx| {
                 for url in batch {
-                    // Scrolled past while waiting in line: don't spend CPU on it now.
-                    match this.update(cx, |this, _| this.still_wanted(&url)) {
-                        Ok(true) => {}
-                        Ok(false) => continue,
+                    // Scrolled past while waiting in line: don't spend CPU on it now. A cover that
+                    // was downloaded before is taken from memory instead of downloaded again.
+                    let kept = match this.update(cx, |this, _| {
+                        this.still_wanted(&url)
+                            .then(|| this.cover_bytes.get(&url).cloned())
+                    }) {
+                        Ok(Some(kept)) => kept,
+                        Ok(None) => continue,
                         Err(_) => return,
-                    }
+                    };
                     let fetch_url = url.clone();
-                    let thumbs = cx
+                    let made = cx
                         .background_executor()
                         .spawn(async move {
-                            api::image(&fetch_url).and_then(|(_, bytes)| thumb::make(&bytes, scale))
+                            match kept {
+                                Some(bytes) => {
+                                    thumb::make(&bytes, scale).map(|thumbs| (thumbs, None))
+                                }
+                                None => api::image(&fetch_url).and_then(|(_, bytes)| {
+                                    thumb::make(&bytes, scale).map(|thumbs| (thumbs, Some(bytes)))
+                                }),
+                            }
                         })
                         .await;
-                    let Some(thumbs) = thumbs else {
+                    let Some((thumbs, fresh)) = made else {
                         let failed = url.clone();
                         let alive = this.update(cx, |this, cx| this.image_failed(failed, cx));
                         if alive.is_err() {
@@ -3406,6 +3422,10 @@ impl Root {
                     let alive = this.update(cx, |this, cx| {
                         this.image_failures.remove(&url);
                         this.pending_seen.borrow_mut().remove(&url);
+                        if let Some(bytes) = fresh {
+                            let cost = bytes.len();
+                            this.cover_bytes.insert(url.clone(), bytes, cost);
+                        }
                         thumbs.used.set(this.frame);
                         this.images.insert(url, thumbs);
                         this.evict_images(cx);

@@ -5,7 +5,13 @@ impl Session {
         user_id: u64,
         offset: Option<&str>,
     ) -> Result<(Vec<Item>, Option<String>), ApiError> {
-        self.paged(&format!("/users/{user_id}/track_likes?limit=200"), offset)
+        // The first page is small so the likes show up quickly (a page of 200 carries a lot of
+        // data to download and read). Pages after it are big again, so the rest loads in few trips.
+        let limit = if offset.is_some() { 200 } else { 60 };
+        self.paged(
+            &format!("/users/{user_id}/track_likes?limit={limit}"),
+            offset,
+        )
     }
 
     fn paged(

@@ -83,7 +83,8 @@ icons!(
     "download",
     "mail",
     "trash",
-    "lyrics"
+    "lyrics",
+    "mp3"
 );
 
 impl AssetSource for Assets {

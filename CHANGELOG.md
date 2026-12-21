@@ -6,7 +6,7 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.5.0
+## 2.5.1
 
 ### New
 - changed the name of the app to Asaph
@@ -32,3 +32,7 @@ Use `###` for a group heading and `-` for each change. Keep each change to a lin
 ### Fixed
 - Refresh now reloads the page you are on: on a profile it also reloads the open tab (Tracks, Likes, Reposts and so on), and on a track it keeps your comment sort order
 - Refresh also re-checks which songs you have liked, so a like made elsewhere shows up
+-Likes: the first page of your likes now asks for 60 songs instead of 200, so the list shows up sooner. The next pages are still 200 and load as you scroll or as playback nears the end of the queue. The one side effect is that shuffling right after opening likes starts from the first 60 songs, and more are added as they load.
+-Covers: the app now remembers the downloaded cover files (up to about 12 MB). A cover it dropped while you scrolled is rebuilt from memory instead of downloaded again, so Scrolling back is much quicker.
+-Memory: I lowered the number of decoded covers kept from 320 to 240 to balance that cache. Total memory should be about the same or a bit lower on high-resolution screens.
+-Startup: the settings file was read and parsed three times when the app starts. It's now read once.

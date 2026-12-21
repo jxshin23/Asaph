@@ -1184,7 +1184,7 @@ fn window_controls(
         window_control("close", "\u{E8BB}", WindowControlArea::Close, font, fades),
     ];
     // The mini player button always sits on the left side of minimize.
-    let mini = mini_button(font, fades, cx);
+    let mini = mini_button(fades, cx);
     if left {
         buttons.reverse();
         buttons.insert(2, mini);
@@ -1219,7 +1219,7 @@ fn control_font(window: &Window) -> &'static str {
 }
 
 /// Opens the Winamp-style mini player (or closes it when it is already open).
-fn mini_button(font: &'static str, fades: &Fades, cx: &mut Context<Root>) -> AnyElement {
+fn mini_button(fades: &Fades, cx: &mut Context<Root>) -> AnyElement {
     let id = "mini-player-button";
     let hover = fades.value(id);
     div()
@@ -1230,9 +1230,6 @@ fn mini_button(font: &'static str, fades: &Fades, cx: &mut Context<Root>) -> Any
         .flex()
         .items_center()
         .justify_center()
-        .font_family(font)
-        .text_size(px(10.))
-        .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
         .cursor_pointer()
         .occlude()
         .on_hover(fades.hover(id))
@@ -1241,7 +1238,14 @@ fn mini_button(font: &'static str, fades: &Fades, cx: &mut Context<Root>) -> Any
             cx.stop_propagation();
             this.toggle_mini(cx);
         }))
-        .child(SharedString::new_static("\u{E8A7}"))
+        // A little MP3 player, drawn as a picture so it looks the same on every Windows version.
+        .child(
+            svg()
+                .path("icons/mp3.svg")
+                .size(px(15.))
+                .flex_none()
+                .text_color(theme::mix(theme::fg_2(), theme::fg(), hover)),
+        )
         .into_any_element()
 }
 
