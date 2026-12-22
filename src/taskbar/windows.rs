@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
@@ -19,6 +20,9 @@ use super::Button;
 
 const SUBCLASS: usize = 0x5343;
 const FIRST: u32 = 0x5300;
+/// The buttons only change once the new state has lasted this long. A song that is loading
+/// switches between playing and paused, and each switch would redraw them in Explorer.
+const SETTLE: Duration = Duration::from_millis(300);
 
 static CLICKS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 static LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -49,6 +53,8 @@ pub struct Taskbar {
     added: bool,
     failures: u32,
     state: Option<(bool, bool)>,
+    /// A state waiting out `SETTLE`, and since when.
+    waiting: Option<((bool, bool), Instant)>,
 }
 
 fn icon(svg: &[u8], size: u32) -> Option<HICON> {
@@ -176,6 +182,7 @@ impl Taskbar {
                 added: false,
                 failures: 0,
                 state: None,
+                waiting: None,
             })
         }
     }
@@ -217,10 +224,20 @@ impl Taskbar {
                 self.state = self.added.then_some((playing, active));
                 return;
             }
-            if self.state != Some((playing, active))
-                && self.list.ThumbBarUpdateButtons(self.hwnd, &buttons).is_ok()
-            {
-                self.state = Some((playing, active));
+            let wanted = (playing, active);
+            if self.state == Some(wanted) {
+                self.waiting = None;
+                return;
+            }
+            match self.waiting {
+                Some((state, since)) if state == wanted => {
+                    if since.elapsed() >= SETTLE
+                        && self.list.ThumbBarUpdateButtons(self.hwnd, &buttons).is_ok()
+                    {
+                        self.state = Some(wanted);
+                    }
+                }
+                _ => self.waiting = Some((wanted, Instant::now())),
             }
         }
     }

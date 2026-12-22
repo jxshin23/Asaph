@@ -299,6 +299,7 @@ mod tests {
             actor_id: None,
             actor_avatar: None,
             reposted: false,
+            seed_artist: None,
             posted: String::new(),
         }
     }

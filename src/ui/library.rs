@@ -530,7 +530,7 @@ pub(super) fn tile(
         .child(link_text(
             format!("{prefix}-artist-{index}"),
             item.subtitle.clone(),
-            item.user_id.map(Page::User),
+            item.artist_id().map(Page::User),
             13.,
             18.,
             theme::fg_2(),

@@ -99,6 +99,33 @@ pub struct Item {
     pub reposted: bool,
     #[serde(default)]
     pub posted: String,
+    /// The artist behind a station or a "More of what you like" card. See [`Item::artist_id`].
+    #[serde(default)]
+    pub seed_artist: Option<u64>,
+}
+
+impl Item {
+    /// The account that the artist line under a cover links to. SoundCloud owns every mix and
+    /// station, so on those `user_id` is the SoundCloud account and not the artist on the card.
+    pub fn artist_id(&self) -> Option<u64> {
+        if self.id.starts_with("soundcloud:system-playlists:") {
+            self.seed_artist
+        } else {
+            self.user_id
+        }
+    }
+}
+
+/// The track a station or a "More of what you like" card was built from, which is the number its
+/// id ends in (`...:personalized-tracks::name:123`, `...:track-stations:123`).
+fn seed_track(urn: &str) -> Option<u64> {
+    let (kind, rest) = urn
+        .strip_prefix("soundcloud:system-playlists:")?
+        .split_once(':')?;
+    if !matches!(kind, "personalized-tracks" | "track-stations") {
+        return None;
+    }
+    rest.rsplit(':').next()?.parse().ok()
 }
 
 #[derive(Clone)]
@@ -1456,7 +1483,8 @@ impl Session {
         let count = raw.track_count.unwrap_or(listed.len() as u64);
         let description = clean_block(raw.base.description.clone().unwrap_or_default(), 2000);
         let playlist_duration = raw.base.duration.unwrap_or(0);
-        let head = item(raw.base).ok_or(ApiError::Format)?;
+        let mut head = item(raw.base).ok_or(ApiError::Format)?;
+        self.name_artists([&mut head]);
         let mut known: HashMap<u64, Item> = HashMap::new();
         let mut order: Vec<u64> = Vec::new();
         let mut missing: Vec<u64> = Vec::new();
@@ -1760,27 +1788,31 @@ impl Session {
             ))
             .ok()?;
         let mut seen = HashSet::new();
-        Some(
-            page.collection
-                .into_iter()
-                .filter_map(|entry| {
-                    if let Some(user) = entry.user {
-                        return profile(user).map(Recent::User);
-                    }
-                    let mut raw = entry.playlist.or(entry.system_playlist)?;
-                    if raw.kind.is_none() {
-                        raw.kind = Some("system-playlist".into());
-                    }
-                    item(raw).map(Recent::Item)
+        let mut recent: Vec<Recent> = page
+            .collection
+            .into_iter()
+            .filter_map(|entry| {
+                if let Some(user) = entry.user {
+                    return profile(user).map(Recent::User);
+                }
+                let mut raw = entry.playlist.or(entry.system_playlist)?;
+                if raw.kind.is_none() {
+                    raw.kind = Some("system-playlist".into());
+                }
+                item(raw).map(Recent::Item)
+            })
+            .filter(|recent| {
+                seen.insert(match recent {
+                    Recent::Item(item) => item.id.clone(),
+                    Recent::User(user) => format!("user:{}", user.id),
                 })
-                .filter(|recent| {
-                    seen.insert(match recent {
-                        Recent::Item(item) => item.id.clone(),
-                        Recent::User(user) => format!("user:{}", user.id),
-                    })
-                })
-                .collect(),
-        )
+            })
+            .collect();
+        self.name_artists(recent.iter_mut().filter_map(|entry| match entry {
+            Recent::Item(item) => Some(item),
+            _ => None,
+        }));
+        Some(recent)
     }
 
     pub fn collection(&self) -> Option<Collection> {
@@ -1833,6 +1865,12 @@ impl Session {
                 break;
             }
         }
+        self.name_artists(
+            collection
+                .playlists
+                .iter_mut()
+                .chain(collection.stations.iter_mut()),
+        );
         Some(collection)
     }
 
@@ -2004,7 +2042,8 @@ impl Session {
         let Ok(page) = self.get::<Page<Selection>>("/mixed-selections?limit=12") else {
             return Vec::new();
         };
-        page.collection
+        let mut shelves: Vec<Shelf> = page
+            .collection
             .into_iter()
             .enumerate()
             .filter(|(_, selection)| {
@@ -2027,7 +2066,39 @@ impl Session {
                     .unwrap_or_else(|| format!("selection-{index}"));
                 Some(Shelf { id, title, items })
             })
-            .collect()
+            .collect();
+        self.name_artists(shelves.iter_mut().flat_map(|shelf| shelf.items.iter_mut()));
+        shelves
+    }
+
+    /// Looks up the artists for stations and "More of what you like" cards, 50 tracks a request.
+    /// If a lookup fails, the name is shown without a link rather than with the wrong account.
+    fn name_artists<'a>(&self, items: impl IntoIterator<Item = &'a mut Item>) {
+        let waiting: Vec<(u64, &mut Item)> = items
+            .into_iter()
+            .filter_map(|item| Some((seed_track(&item.id)?, item)))
+            .collect();
+        let mut ids: Vec<u64> = waiting.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut artists: HashMap<u64, u64> = HashMap::new();
+        for chunk in ids.chunks(50) {
+            let list = chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Ok(tracks) = self.get::<Vec<RawItem>>(&format!("/tracks?ids={list}")) {
+                artists.extend(
+                    tracks
+                        .into_iter()
+                        .filter_map(|raw| Some((raw.id?.as_u64()?, raw.user?.id?))),
+                );
+            }
+        }
+        for (id, item) in waiting {
+            item.seed_artist = artists.get(&id).copied();
+        }
     }
 
     fn wrapped(&self, path: &str) -> Vec<Item> {
@@ -2461,7 +2532,11 @@ fn item(raw: RawItem) -> Option<Item> {
         ("track", Some(serde_json::Value::Number(number))) => number.as_u64(),
         _ => None,
     };
+    let seed_artist: Option<u64> = id
+        .strip_prefix("soundcloud:system-playlists:artist-stations:")
+        .and_then(|number| number.parse().ok());
     Some(Item {
+        seed_artist,
         id,
         track_id,
         title: clean(title, 200),

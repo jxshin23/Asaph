@@ -26,7 +26,7 @@ pub struct Info {
 #[cfg(target_os = "windows")]
 mod imp {
     use std::sync::mpsc::{Receiver, channel};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use souvlaki::{
         MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
@@ -35,10 +35,18 @@ mod imp {
 
     use super::{Command, Info};
 
+    /// A song has to stay current this long before Windows is told about it. Clicking through
+    /// songs then sends one update, not several per click, each with a cover to download.
+    const SETTLE: Duration = Duration::from_millis(700);
+
     pub struct Media {
         controls: MediaControls,
         events: Receiver<MediaControlEvent>,
         info: Option<Info>,
+        /// The song waiting out `SETTLE`, and since when.
+        waiting: Option<(String, Instant)>,
+        /// The cover Windows already has, so it is not sent to download it again.
+        cover: Option<String>,
         playing: Option<bool>,
         /// Where the overlay's timeline was last told we are, to notice seeks.
         expected_ms: u64,
@@ -62,6 +70,8 @@ mod imp {
                 controls,
                 events,
                 info: None,
+                waiting: None,
+                cover: None,
                 playing: None,
                 expected_ms: 0,
             })
@@ -86,21 +96,47 @@ mod imp {
         }
 
         /// Tells the system what is playing. Cheap to call often: it only talks to Windows when
-        /// the track, the play state or the position (after a seek) actually changed.
+        /// the track (once it settles), the play state or the position (after a seek) changed.
         pub fn sync(&mut self, info: Option<Info>, playing: bool, position_ms: u64) {
             let track_changed = self.info != info;
+            if !track_changed {
+                // Back on the song Windows already shows: forget any that was waiting.
+                self.waiting = None;
+            } else if let Some(next) = &info {
+                match &self.waiting {
+                    Some((key, since)) if *key == next.key => {
+                        if since.elapsed() < SETTLE {
+                            return;
+                        }
+                    }
+                    _ => {
+                        self.waiting = Some((next.key.clone(), Instant::now()));
+                        return;
+                    }
+                }
+            }
             if track_changed {
                 match &info {
                     Some(info) => {
-                        let _ = self.controls.set_metadata(MediaMetadata {
+                        let cover = info
+                            .artwork
+                            .as_deref()
+                            .filter(|url| self.cover.as_deref() != Some(*url));
+                        let sent = self.controls.set_metadata(MediaMetadata {
                             title: Some(&info.title),
                             artist: Some(&info.artist),
                             album: None,
-                            cover_url: info.artwork.as_deref(),
+                            cover_url: cover,
                             duration: Some(Duration::from_millis(info.duration_ms)),
                         });
+                        if sent.is_ok()
+                            && let Some(url) = cover
+                        {
+                            self.cover = Some(url.to_owned());
+                        }
                     }
                     None => {
+                        self.waiting = None;
                         let _ = self.controls.set_playback(MediaPlayback::Stopped);
                     }
                 }

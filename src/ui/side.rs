@@ -248,7 +248,7 @@ pub fn playlist_row(
                 .child(link_text(
                     format!("{prefix}-owner-{index}"),
                     item.subtitle.clone(),
-                    item.user_id.map(Page::User),
+                    item.artist_id().map(Page::User),
                     13.,
                     18.,
                     theme::fg_2(),

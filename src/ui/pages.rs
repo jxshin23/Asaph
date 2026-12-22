@@ -2708,7 +2708,7 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .child(link_text(
                             "playlist-owner".into(),
                             item.subtitle.clone(),
-                            item.user_id.map(Page::User),
+                            item.artist_id().map(Page::User),
                             15.,
                             20.,
                             theme::fg_2(),
