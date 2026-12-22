@@ -4159,10 +4159,24 @@ impl Root {
                     track.duration_ms
                 },
             });
-        let playing = self.status.playing;
+        // A song that is still loading counts as playing, so a skip does not flash "paused".
+        let playing = self.status.playing || self.starting();
         let position = self.status.position_ms;
         if let Some(media) = self.media.as_mut() {
             media.sync(info, playing, position);
+            // The covers either side of this song, ready before a key asks for one.
+            if !hide && let Some(now) = &self.now {
+                let after = if now.index + 1 < now.queue.len() {
+                    Some(now.index + 1)
+                } else {
+                    (self.repeat != Repeat::Off).then_some(0)
+                };
+                for index in [after, now.index.checked_sub(1)].into_iter().flatten() {
+                    if let Some(url) = now.queue.get(index).and_then(|t| t.artwork.as_deref()) {
+                        media.prefetch(url);
+                    }
+                }
+            }
         }
     }
 
