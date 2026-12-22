@@ -6,17 +6,10 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.5.3
-
-### New
-- Mini player: a spectrum analyzer that moves with the music, in your skin's own colors
-- Mini player: shows the song's bitrate (kbps) and sample rate (kHz), and its time at the bottom of the playlist
-- Mini player: now draws Winamp's column of letters and the balance slider. The A keeps the player on top
+## 2.5.4
 
 ### Fixed
--Fixed some songs not playing properly 
-- Skins without their own equalizer or playlist no longer open them black. The missing parts are filled in
-- More skins load properly, including ones with cut-off or unusual pictures and their own clock digits
-- Mini player: the song title, mono and stereo lights and Next button are now lined up correctly
-- Removed a stray green line on the equalizer in some skins
-- Feed: when the same track appears more than once, every copy now responds to clicks, and the queue carries on from the one you picked
+- Home: hovering the artist name under a "More of what you like" card now shows that artist, not the SoundCloud account
+- Mixes no longer link their description to the SoundCloud account
+- The app now sends Windows fewer updates when you click through songs quickly, to help stop Windows Explorer from restarting
+- Turned off the extra media controls that the hidden player for protected (DRM) songs could add to Windows
