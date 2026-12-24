@@ -95,13 +95,18 @@ impl Widget {
                 for event in events {
                     match event {
                         Event::Found(message) if message == "ready" => {
+                            log!("SoundCloud web player ready");
                             ready.store(true, Ordering::SeqCst)
                         }
                         Event::Found(message) if !stale.load(Ordering::SeqCst) => {
+                            if message == "e" {
+                                log!("SoundCloud web player reported an error");
+                            }
                             apply(&status, &message)
                         }
                         Event::Found(_) => {}
                         Event::Closed => {
+                            log!("SoundCloud web player closed");
                             ready.store(false, Ordering::SeqCst);
                             if let Ok(mut status) = status.lock()
                                 && !status.ended

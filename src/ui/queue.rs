@@ -209,6 +209,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let Some(chosen) = items.get(index).filter(|item| item.track_id.is_some()) else {
+            log!("click ignored: item {index} has no playable track");
             return;
         };
         let chosen_id = chosen.id.clone();
@@ -348,12 +349,15 @@ impl Root {
             .start_ratio
             .take()
             .map_or(0, |ratio| (length as f32 * ratio.clamp(0., 1.)) as u64);
+        log!("play track {track_id} from {start_ms} ms");
+        Self::watch_start(request, track_id, start_ms, cx);
         self.audio.stop();
         self.status = Status::default();
         self.prefetched
             .retain(|_, entry| entry.at.elapsed() < PREFETCH_TTL);
         if let Some(entry) = self.prefetched.remove(&track_id) {
             now.loading = false;
+            log!("track {track_id}: using the preloaded stream");
             self.audio.load(entry.hls, start_ms, entry.head);
             self.prefetch_next(cx);
             cx.notify();
@@ -377,20 +381,63 @@ impl Root {
                 now.loading = false;
                 match stream {
                     Ok(hls) => {
+                        log!(
+                            "track {track_id}: stream ready, {} segments, {} ms",
+                            hls.segments.len(),
+                            hls.duration_ms
+                        );
                         this.audio.load(Arc::new(hls), start_ms, Vec::new());
                         this.prefetch_next(cx);
                     }
                     Err(ApiError::Protected) => {
                         now.protected = true;
+                        log!(
+                            "track {track_id}: DRM protected (DRM support {}, web player {})",
+                            this.settings.general.support_drm,
+                            crate::web::available()
+                        );
                         if this.settings.general.support_drm && crate::web::available() {
                             this.audio.load_web(track_id, start_ms);
                         } else {
                             now.failed = true;
                         }
                     }
-                    Err(_) => now.failed = true,
+                    Err(error) => {
+                        log!("track {track_id}: FAILED, no stream: {error:?}");
+                        now.failed = true;
+                    }
                 }
                 cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Records the player's state if a track has still not moved after a while.
+    fn watch_start(request: u64, track_id: u64, start_ms: u64, cx: &mut Context<Self>) {
+        if !crate::logger::enabled() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(12))
+                .await;
+            this.update(cx, |this, _| {
+                let Some(now) = this.now.as_ref().filter(|now| now.request == request) else {
+                    return;
+                };
+                let status = this.audio.status();
+                if !now.failed && !status.ended && status.position_ms <= start_ms {
+                    log!(
+                        "track {track_id}: NOT STARTED after 12 s (fetching {}, web player {}, loaded {}, playing {}, buffering {})",
+                        now.loading,
+                        this.audio.web(),
+                        status.loaded,
+                        status.playing,
+                        status.buffering
+                    );
+                }
             })
             .ok();
         })
@@ -467,6 +514,7 @@ impl Root {
 
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
         if self.starting() {
+            log!("play/pause ignored: the track is still starting");
             return;
         }
         let Some(now) = self.now.as_ref() else {
@@ -634,6 +682,7 @@ impl Root {
                     if let Some(now) = this.now.as_mut()
                         && failed
                     {
+                        log!("playback FAILED at {} ms", status.position_ms);
                         now.failed = true;
                     }
                     if finished {

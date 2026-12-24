@@ -1009,12 +1009,31 @@ impl Session {
         track_id: u64,
         pick: fn(Vec<RawTranscoding>) -> Option<RawTranscoding>,
     ) -> Result<Hls, ApiError> {
-        let track: RawMediaTrack = self.get(&format!("/tracks/{track_id}"))?;
+        let track: RawMediaTrack = self
+            .get(&format!("/tracks/{track_id}"))
+            .inspect_err(|e| log!("track {track_id}: lookup failed: {e:?}"))?;
         let authorization = track
             .track_authorization
             .filter(|value| value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()))
-            .ok_or(ApiError::Format)?;
-        let transcodings = track.media.ok_or(ApiError::Format)?.transcodings;
+            .ok_or(ApiError::Format)
+            .inspect_err(|_| log!("track {track_id}: no usable track authorization"))?;
+        let transcodings = track
+            .media
+            .ok_or(ApiError::Format)
+            .inspect_err(|_| log!("track {track_id}: no media listed"))?
+            .transcodings;
+        let offers: Vec<String> = transcodings
+            .iter()
+            .map(|t| {
+                let preview = if t.snipped.unwrap_or(false) {
+                    " (preview)"
+                } else {
+                    ""
+                };
+                format!("{} {}{preview}", t.format.protocol, t.format.mime_type)
+            })
+            .collect();
+        log!("track {track_id} offers: [{}]", offers.join(", "));
         let protected = transcodings
             .iter()
             .any(|t| t.format.protocol.ends_with("encrypted-hls"));
@@ -1028,15 +1047,26 @@ impl Session {
             .strip_prefix(API)
             .filter(|path| path.starts_with("/media/") && path.len() < 512)
             .ok_or(ApiError::Format)?;
-        let location: StreamLocation = self.get(&format!(
-            "{path}?track_authorization={}",
-            encode(&authorization)
-        ))?;
+        let location: StreamLocation = self
+            .get(&format!(
+                "{path}?track_authorization={}",
+                encode(&authorization)
+            ))
+            .inspect_err(|e| log!("track {track_id}: stream address refused: {e:?}"))?;
         if !allowed_media_host(&location.url) {
+            log!(
+                "track {track_id}: media host not allowed: {:?}",
+                host(&location.url)
+            );
             return Err(ApiError::Format);
         }
-        let playlist = fetch_text(&location.url, PAGE_LIMIT)?;
-        parse_playlist(&playlist).ok_or(ApiError::Format)
+        let playlist = fetch_text(&location.url, PAGE_LIMIT)
+            .inspect_err(|e| log!("track {track_id}: playlist download failed: {e:?}"))?;
+        parse_playlist(&playlist)
+            .ok_or(ApiError::Format)
+            .inspect_err(|_| {
+                log!("track {track_id}: playlist rejected (encrypted, or an unexpected host)")
+            })
     }
 
     pub fn track(&self, track_id: u64) -> Result<TrackDetail, ApiError> {
@@ -2409,12 +2439,17 @@ pub fn fetch_media(url: &str) -> Option<Vec<u8>> {
     if !allowed_media_host(url) {
         return None;
     }
-    let mut response = http::agent().get(url).call().ok()?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(MEDIA_LIMIT)
-        .read_to_vec()
+    http::agent()
+        .get(url)
+        .call()
+        .and_then(|mut response| {
+            response
+                .body_mut()
+                .with_config()
+                .limit(MEDIA_LIMIT)
+                .read_to_vec()
+        })
+        .map_err(|e| log!("audio download from {:?} failed: {e}", host(url)))
         .ok()
 }
 

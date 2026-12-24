@@ -854,6 +854,42 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
+    let help = section(
+        Some(tr("Help", "Помощь")),
+        true,
+        vec![
+            row(
+                "icons/hint.svg",
+                tr("Record problem log", "Вести журнал ошибок"),
+                toggle("set-log-on", s.general.problem_log, root, cx, |s, v| {
+                    s.general.problem_log = v
+                }),
+            ),
+            row(
+                "icons/list.svg",
+                tr("Problem log", "Журнал ошибок"),
+                link(
+                    "set-log",
+                    tr("Show file", "Показать файл").into(),
+                    root,
+                    |_, cx| {
+                        if let Some(path) = crate::logger::path() {
+                            cx.reveal_path(&path);
+                        }
+                    },
+                    true,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        ],
+        Some(tr(
+            "If a track won't play, check that the log is on, play the track, wait 15 seconds, then send the file to the developer.",
+            "Если трек не играет, убедитесь, что журнал включён, запустите трек, подождите 15 секунд и отправьте файл разработчику.",
+        )),
+        root,
+        cx,
+    );
     let status: Option<SharedString> = match &root.updating {
         Updating::Checking => Some(tr("Checking\u{2026}", "Проверка\u{2026}").into()),
         Updating::Latest => Some(tr("You're up to date", "Установлена последняя версия").into()),
@@ -930,6 +966,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .child(titlebar)
         .child(privacy)
         .child(integrations)
+        .child(help)
         .child(footer)
         .into_any_element()
 }

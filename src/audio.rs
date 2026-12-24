@@ -611,7 +611,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                     Command::Load(hls, position, head) => {
                         paused = false;
                         if player.is_none() {
-                            device = DeviceSinkBuilder::open_default_sink().ok();
+                            device = DeviceSinkBuilder::open_default_sink()
+                                .map_err(|e| log!("cannot open the audio output: {e:?}"))
+                                .ok();
                             player = device.as_ref().map(|device| {
                                 let fresh = Player::connect_new(device.mixer());
                                 fresh.set_volume(volume);
@@ -691,6 +693,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 silence: 0,
             });
             playback.attached = true;
+            log!("decoding works: {rate} Hz, {channels} channels");
             if !paused {
                 player.play();
             }
@@ -747,9 +750,10 @@ fn start(hls: Arc<Hls>, position_ms: u64, head: Vec<Vec<u8>>) -> Playback {
         .name("decoder".into())
         .spawn(move || {
             let head = if first == 0 { head } else { Vec::new() };
-            if decode(&worker_hls, first, skip_ms, head, &worker_queue).is_err()
+            if let Err(reason) = decode(&worker_hls, first, skip_ms, head, &worker_queue)
                 && !worker_queue.cancelled()
             {
+                log!("decoder FAILED: {reason}");
                 worker_queue.failed.store(true, Ordering::SeqCst);
             }
             worker_queue.done.store(true, Ordering::SeqCst);
@@ -768,7 +772,7 @@ fn decode(
     skip_ms: u64,
     head: Vec<Vec<u8>>,
     queue: &Arc<Queue>,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     let mut urls: VecDeque<String> = VecDeque::with_capacity(hls.segments.len() - first + 1);
     urls.extend(hls.init.clone());
     urls.extend(
@@ -797,15 +801,17 @@ fn decode(
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|_| ())?;
-    let track = format.default_track(TrackType::Audio).ok_or(())?;
+        .map_err(|e| format!("unrecognized audio: {e}"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or("no audio track")?;
     let track_id = track.id;
     let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
-        return Err(());
+        return Err("no audio codec".into());
     };
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .map_err(|_| ())?;
+        .map_err(|e| format!("no decoder for this format: {e}"))?;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut skip_samples: Option<usize> = None;
     let mut capacity = 0;
@@ -815,7 +821,7 @@ fn decode(
             Ok(Some(packet)) => packet,
             Ok(None) => break,
             Err(_) if queue.cancelled() => break,
-            Err(_) => return Err(()),
+            Err(e) => return Err(format!("reading audio: {e}")),
         };
         if packet.track_id != track_id {
             continue;
@@ -844,6 +850,9 @@ fn decode(
         if start < interleaved.len() && !queue.push(&interleaved[start..], capacity) {
             break;
         }
+    }
+    if queue.format.get().is_none() && !queue.cancelled() {
+        log!("the decoder reached the end without producing any sound");
     }
     Ok(())
 }

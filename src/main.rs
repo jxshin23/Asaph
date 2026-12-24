@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod logger;
 mod api;
 mod assets;
 mod audio;
@@ -39,6 +41,7 @@ fn main() {
     if !native::claim_instance() {
         return;
     }
+    logger::init();
     native::application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {

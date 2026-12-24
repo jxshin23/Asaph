@@ -22,6 +22,7 @@ pub fn russian() -> bool {
 }
 
 pub fn apply(settings: &Settings) {
+    crate::logger::set_enabled(settings.general.problem_log);
     LANG.store(
         match settings.general.language {
             Lang::En => 0,
@@ -245,6 +246,8 @@ pub struct General {
     pub streamer_mode: bool,
     pub check_updates_on_startup: bool,
     pub support_drm: bool,
+    /// Writes what the player does to a file users can send in.
+    pub problem_log: bool,
 }
 
 impl Default for General {
@@ -256,6 +259,7 @@ impl Default for General {
             streamer_mode: false,
             check_updates_on_startup: true,
             support_drm: true,
+            problem_log: true,
         }
     }
 }
