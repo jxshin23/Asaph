@@ -15,6 +15,7 @@ mod lottie;
 mod lyrics;
 mod media;
 mod native;
+mod plays;
 mod scope;
 mod settings;
 mod skin;

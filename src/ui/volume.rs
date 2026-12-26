@@ -40,6 +40,8 @@ const EXPAND: [f32; 3] = [110., 160., 220.];
 const COLLAPSE: f32 = 110.;
 const BASS: u8 = 3;
 const LAST: f32 = 0.5;
+/// The stage the slider starts at and never drops below: 1 reaches 200%.
+const BASE: u8 = 1;
 const MAX_LEVEL: f32 = 2.5;
 const DEAD: f32 = 8.;
 const NUDGE: f32 = 4.;
@@ -70,12 +72,12 @@ impl Volume {
     pub fn new(level: Option<f32>) -> Self {
         let level = level
             .filter(|level| level.is_finite())
-            .map_or(1., |level| level.clamp(0., 1.));
+            .map_or(1., |level| level.clamp(0., span(f32::from(BASE))));
         Self {
             level,
             restore: if level > 0. { level } else { 1. },
             dragging: false,
-            stage: 0,
+            stage: BASE,
             latched: false,
             anchor: None,
             hovered: Rc::new(Cell::new(false)),
@@ -190,7 +192,11 @@ impl Root {
         };
         (width > 0.).then(|| {
             let left = start - self.volume.shift.get();
-            (left, width, span(self.fades.value(BOOST)))
+            (
+                left,
+                width,
+                span(self.fades.value_or(BOOST, f32::from(BASE))),
+            )
         })
     }
 
@@ -223,17 +229,21 @@ impl Root {
         if stage < BASS && level >= top && over >= EXPAND[stage as usize] {
             self.volume.stage = stage + 1;
             self.volume.latched = true;
-            self.fades
-                .tween(BOOST, self.volume.stage.min(2) as f32, BOOST_TIME, 0.);
+            self.fades.tween(
+                BOOST,
+                self.volume.stage.min(2) as f32,
+                BOOST_TIME,
+                f32::from(BASE),
+            );
             self.fades.glide(PULL, 0., BOOST_TIME, over);
             self.set_volume(top, cx);
             return;
         }
-        if stage > 0 && level <= 0. && over <= -COLLAPSE {
+        if stage > BASE && level <= 0. && over <= -COLLAPSE {
             self.volume.stage = stage.min(2) - 1;
             self.volume.latched = true;
             self.fades
-                .tween(BOOST, self.volume.stage as f32, BOOST_TIME, 0.);
+                .tween(BOOST, self.volume.stage as f32, BOOST_TIME, f32::from(BASE));
             self.fades.glide(PULL, 0., BOOST_TIME, over);
             self.set_volume(0., cx);
             return;
@@ -284,13 +294,13 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
     root.fades
         .tween(REVEAL, if open { 1. } else { 0. }, REVEAL_TIME, 0.);
     let reveal = root.fades.value(REVEAL);
-    let boost = root.fades.value(BOOST);
+    let boost = root.fades.value_or(BOOST, f32::from(BASE));
     let span = span(boost);
     let pull = root.fades.value(PULL);
     let stage = volume.stage;
     let reach = if pull > 0. && stage < BASS && volume.level >= volume.top() {
         EXPAND[stage as usize]
-    } else if pull < 0. && stage > 0 && volume.level <= 0. {
+    } else if pull < 0. && stage > BASE && volume.level <= 0. {
         COLLAPSE
     } else {
         0.

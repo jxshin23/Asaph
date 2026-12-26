@@ -1,0 +1,353 @@
+//! Reports listening to SoundCloud the way its website does, so that a play here counts there:
+//! `play` when sound starts, `checkpoint` every 30 seconds, `pause` when it stops.
+//! Only audio that is really being heard is reported.
+
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use crate::api::{ApiError, PlayInfo, Session};
+use crate::audio::Status;
+
+const CHECKPOINT: Duration = Duration::from_secs(30);
+/// A shorter gap than this (a seek, a slow segment) is not reported as a stop.
+const STALL: Duration = Duration::from_secs(1);
+/// The website's application number, and the release its reports were modelled on.
+const APPLICATION: u64 = 46941;
+const APP_VERSION: &str = "1797597402";
+
+/// The track the player is on. `request` changes every time a track is started.
+#[derive(Clone)]
+pub struct Playing {
+    pub request: u64,
+    pub track: u64,
+    pub user: u64,
+    pub permalink: Option<String>,
+}
+
+struct Listen {
+    playing: Playing,
+    session: Arc<Session>,
+    position_ms: u64,
+    duration_ms: u64,
+    moved_at: Instant,
+    reported_at: Instant,
+    /// Between a `play` and its `pause`.
+    active: bool,
+    finished: bool,
+}
+
+struct Report {
+    session: Arc<Session>,
+    playing: Playing,
+    action: &'static str,
+    reason: Option<&'static str>,
+    trigger: &'static str,
+    position_ms: u64,
+    duration_ms: u64,
+    ts: u64,
+}
+
+pub struct Plays {
+    listen: Option<Listen>,
+    reports: Sender<Report>,
+}
+
+impl Plays {
+    pub fn new() -> Self {
+        let (reports, receiver) = mpsc::channel::<Report>();
+        let _ = std::thread::Builder::new()
+            .name("plays".into())
+            .spawn(move || {
+                let visit = random_uuid();
+                let queue = random_uuid();
+                let mut known: Option<(u64, PlayInfo, String)> = None;
+                for report in receiver {
+                    deliver(&report, &visit, &queue, &mut known);
+                }
+            });
+        Self {
+            listen: None,
+            reports,
+        }
+    }
+
+    /// Call on every look at the player.
+    pub fn observe(
+        &mut self,
+        session: &Arc<Session>,
+        playing: Playing,
+        status: Status,
+        repeating: bool,
+    ) {
+        let now = Instant::now();
+        if self.listen.as_ref().is_none_or(|listen| {
+            listen.playing.request != playing.request || listen.playing.track != playing.track
+        }) {
+            self.stop("context_change");
+            self.listen = Some(Listen {
+                playing,
+                session: session.clone(),
+                position_ms: status.position_ms,
+                duration_ms: status.duration_ms,
+                moved_at: now,
+                reported_at: now,
+                active: false,
+                finished: false,
+            });
+            return;
+        }
+        let Some(listen) = self.listen.as_mut() else {
+            return;
+        };
+        let advanced = status.position_ms > listen.position_ms;
+        if status.position_ms != listen.position_ms {
+            listen.position_ms = status.position_ms;
+            listen.moved_at = now;
+        }
+        if status.duration_ms > 0 {
+            listen.duration_ms = status.duration_ms;
+        }
+        let audible =
+            status.loaded && status.playing && !status.buffering && !status.ended && !status.failed;
+        listen.finished |= status.ended;
+        if !listen.active {
+            if audible && advanced {
+                let trigger = if listen.finished && repeating {
+                    "repeat"
+                } else {
+                    "auto"
+                };
+                listen.active = true;
+                listen.finished = false;
+                listen.reported_at = now;
+                send(&self.reports, listen, "play", None, trigger);
+            }
+            return;
+        }
+        let stopped = if status.failed {
+            Some("playback_error")
+        } else if status.ended {
+            listen.position_ms = listen.duration_ms;
+            Some("track_finished")
+        } else if !status.playing {
+            Some("pause")
+        } else if now.duration_since(listen.moved_at) >= STALL {
+            Some("buffer_underrun")
+        } else {
+            None
+        };
+        if let Some(reason) = stopped {
+            listen.active = false;
+            send(&self.reports, listen, "pause", Some(reason), "auto");
+        } else if audible && now.duration_since(listen.reported_at) >= CHECKPOINT {
+            listen.reported_at = now;
+            send(&self.reports, listen, "checkpoint", None, "auto");
+        }
+    }
+
+    /// The current track is being left.
+    pub fn stop(&mut self, reason: &'static str) {
+        if let Some(listen) = self.listen.take()
+            && listen.active
+        {
+            send(&self.reports, &listen, "pause", Some(reason), "auto");
+        }
+    }
+
+    /// Forgets the current track without reporting, for a change of account.
+    pub fn reset(&mut self) {
+        self.listen = None;
+    }
+}
+
+fn send(
+    reports: &Sender<Report>,
+    listen: &Listen,
+    action: &'static str,
+    reason: Option<&'static str>,
+    trigger: &'static str,
+) {
+    let _ = reports.send(Report {
+        session: listen.session.clone(),
+        playing: listen.playing.clone(),
+        action,
+        reason,
+        trigger,
+        position_ms: listen.position_ms,
+        duration_ms: listen.duration_ms,
+        ts: since_epoch().as_millis() as u64,
+    });
+}
+
+fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, PlayInfo, String)>) {
+    let playing = &report.playing;
+    let track = playing.track;
+    // One lookup per listen; a new `play` asks again, for a fresh authorization.
+    if report.action == "play" || known.as_ref().is_none_or(|k| k.0 != playing.request) {
+        match report.session.play_info(track) {
+            Ok(info) => *known = Some((playing.request, info, random_uuid())),
+            Err(error) => {
+                log!(
+                    "track {track}: {} not reported, lookup failed: {error:?}",
+                    report.action
+                );
+                return;
+            }
+        }
+    }
+    let Some((_, info, source)) = known else {
+        return;
+    };
+    let urn = format!("soundcloud:tracks:{track}");
+    let mut payload = serde_json::json!({
+        "page_name": "tracks:main",
+        "page_urn": urn,
+        "track_length": report.duration_ms,
+        "player_type": "MaestroHLSMSE",
+        "quality": "sq",
+        "audio_quality_mode": "standard",
+        "app_state": "foreground",
+        "action": report.action,
+        "trigger": report.trigger,
+        "query_position": 0,
+        "queue_id": queue,
+        "queue_source_id": source,
+        "track": urn,
+        "playhead_position": report.position_ms,
+        "anonymous_id": anonymous_id(playing.user),
+        "client_id": APPLICATION,
+        "ts": report.ts,
+        "url": playing.permalink.as_deref().unwrap_or("https://soundcloud.com/"),
+        "session_id": visit,
+        "app_version": APP_VERSION,
+        "user": format!("soundcloud:users:{}", playing.user),
+        "referrer": "https://soundcloud.com/",
+    });
+    let optional = [
+        ("preset", info.preset.clone()),
+        ("policy", info.policy.clone()),
+        ("monetization_model", info.monetization_model.clone()),
+        (
+            "track_owner",
+            info.owner.map(|id| format!("soundcloud:users:{id}")),
+        ),
+        (
+            "track_authorization",
+            info.authorization
+                .clone()
+                .filter(|_| report.action == "play"),
+        ),
+        ("pause_reason", report.reason.map(str::to_owned)),
+    ];
+    for (key, value) in optional {
+        if let Some(value) = value {
+            payload[key] = value.into();
+        }
+    }
+    for attempt in 0..2 {
+        match report
+            .session
+            .send_play_event(&payload, &iso_time(since_epoch()))
+        {
+            Ok(()) => {
+                log!(
+                    "track {track}: reported {} at {} ms",
+                    report.action,
+                    report.position_ms
+                );
+                return;
+            }
+            Err(error) => {
+                log!(
+                    "track {track}: reporting {} failed: {error:?}",
+                    report.action
+                );
+                let transient = matches!(error, ApiError::Network | ApiError::Status(500..));
+                if attempt > 0 || !transient {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+/// `2026-12-26T01:38:33.749Z`
+fn iso_time(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let days = seconds / 86_400 + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    // Months counted from March, which puts the leap day at the end of the year.
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+        time.subsec_millis()
+    )
+}
+
+/// The same for an account on every run: four groups of six digits, as the website makes them.
+fn anonymous_id(user: u64) -> String {
+    let digest = Sha256::digest(format!("asaph-anonymous:{user}"));
+    digest
+        .chunks_exact(4)
+        .take(4)
+        .map(|c| {
+            format!(
+                "{:06}",
+                u32::from_be_bytes([c[0], c[1], c[2], c[3]]) % 1_000_000
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn random_uuid() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let a = RandomState::new().hash_one(since_epoch().as_nanos());
+    let b = RandomState::new().hash_one(a);
+    format!(
+        "{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        0x8000 | ((b >> 48) & 0x3fff),
+        b & 0xffff_ffff_ffff
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_written_as_the_website_writes_them() {
+        assert_eq!(iso_time(Duration::ZERO), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            iso_time(Duration::from_millis(1_798_249_113_749)),
+            "2026-12-26T01:38:33.749Z"
+        );
+    }
+}

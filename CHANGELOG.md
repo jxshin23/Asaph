@@ -6,14 +6,13 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.5.6
+## 2.5.7
 
 ### Added
-- Problem log: keeps a record of what happens when you play a track, to help find why some won't play
-- Settings > Help: turn the problem log on or off (it starts on), or show the file to send it in
-- The log notes stream, download, audio and DRM problems, crashes, and tracks still not playing after 12 seconds
-- The new settings are also in Russian, Portuguese (BR) and Spanish (LA)
+- Plays in the app are now reported to SoundCloud, the same way the website does it
 
-### Privacy
-- The log stays on your computer and takes about 2 MB at most
-- It never records your sign-in token, but it does list the IDs of the tracks you play
+### Changed
+- The volume slider now goes to 200% right away, and a saved level above 100% is kept after a restart
+
+### Fixed
+- Settings: the language buttons no longer run off the panel

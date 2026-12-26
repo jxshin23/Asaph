@@ -120,6 +120,7 @@ impl Root {
         }
         self.session = Arc::new(saved_session(credentials));
         self.audio.reset_session();
+        self.plays.reset();
         self.now = None;
         self.status = Status::default();
         self.discord.set(None);

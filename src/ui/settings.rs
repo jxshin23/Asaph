@@ -562,29 +562,62 @@ fn locked(control: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// Four language names are wider than the panel, so they sit under the title in two rows.
+fn language_rows(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let active = root.settings.general.language;
+    let first = choice(
+        "set-lang",
+        &[(Lang::En, "English"), (Lang::Ru, "Русский")],
+        active,
+        root,
+        cx,
+        |s, v| s.general.language = v,
+    );
+    let second = choice(
+        "set-lang-more",
+        &[
+            (Lang::PtBr, "Português (BR)"),
+            (Lang::EsLa, "Español (LA)"),
+        ],
+        active,
+        root,
+        cx,
+        |s, v| s.general.language = v,
+    );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(INSET))
+        .py(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .min_h(px(ROW - 12.))
+                .child(glyph("icons/set_language.svg"))
+                .child(name(tr("Language", "Язык"))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(6.))
+                .child(first)
+                .child(second),
+        )
+        .into_any_element()
+}
+
 fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let s = &root.settings;
     let general = section(
         Some(tr("General", "Основные")),
         true,
         vec![
-            row(
-                "icons/set_language.svg",
-                tr("Language", "Язык"),
-                choice(
-                    "set-lang",
-                    &[
-                        (Lang::En, "English"),
-                        (Lang::Ru, "Русский"),
-                        (Lang::PtBr, "Português (BR)"),
-                        (Lang::EsLa, "Español (LA)"),
-                    ],
-                    s.general.language,
-                    root,
-                    cx,
-                    |s, v| s.general.language = v,
-                ),
-            ),
+            language_rows(root, cx),
             row(
                 "icons/set_tray.svg",
                 tr("Close to tray", "Сворачивать в трей"),

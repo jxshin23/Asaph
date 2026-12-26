@@ -10,6 +10,7 @@ pub mod auth;
 mod messages;
 mod pagination;
 mod playlist;
+mod plays;
 
 const SITE: &str = "https://soundcloud.com";
 const API: &str = "https://api-v2.soundcloud.com";
@@ -24,6 +25,7 @@ const WAVE_POINTS: usize = 480;
 const COOKIE_MAX: usize = 512;
 
 pub use auth::Credentials;
+pub use plays::PlayInfo;
 
 type Persist = Box<dyn Fn(&Credentials, &Credentials) + Send + Sync>;
 

@@ -351,6 +351,7 @@ impl Root {
             .map_or(0, |ratio| (length as f32 * ratio.clamp(0., 1.)) as u64);
         log!("play track {track_id} from {start_ms} ms");
         Self::watch_start(request, track_id, start_ms, cx);
+        self.plays.stop("context_change");
         self.audio.stop();
         self.status = Status::default();
         self.prefetched
@@ -653,6 +654,8 @@ impl Root {
                     this.sync_discord();
                     this.audio.tick();
                     let status = this.audio.status();
+                    // Before the early returns: a stall changes nothing, and must be seen.
+                    this.report_play(status);
                     if this.now.as_ref().is_none_or(|now| now.loading) || status == this.status {
                         return;
                     }
@@ -696,6 +699,33 @@ impl Root {
             }
         })
         .detach();
+    }
+
+    fn report_play(&mut self, status: Status) {
+        // Protected tracks play in SoundCloud's own web player, which reports for itself.
+        if self.audio.web() {
+            return;
+        }
+        let (Some(now), Some(user)) = (self.now.as_ref(), self.library.user_id) else {
+            return;
+        };
+        if now.loading {
+            return;
+        }
+        let Some(item) = now.queue.get(now.index) else {
+            return;
+        };
+        let Some(track) = item.track_id else {
+            return;
+        };
+        let playing = crate::plays::Playing {
+            request: now.request,
+            track,
+            user,
+            permalink: item.permalink.clone(),
+        };
+        self.plays
+            .observe(&self.session, playing, status, self.repeat == Repeat::One);
     }
 }
 
