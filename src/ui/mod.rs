@@ -4,6 +4,7 @@ mod action;
 mod cache;
 mod connect;
 mod cover;
+mod download_picker;
 mod edit;
 mod equalizer;
 mod fade;
@@ -20,6 +21,7 @@ mod messages;
 mod navigation;
 mod notices;
 mod pages;
+mod playlists;
 mod peek;
 mod picker;
 mod player;
@@ -405,6 +407,9 @@ pub struct Root {
     last_failure: Option<String>,
     chat: messages::Chat,
     entity_editor: Option<edit::Editor>,
+    playlist_dialog: Option<playlists::Dialog>,
+    /// The track whose download is waiting for a choice of sound.
+    download_choice: Option<Item>,
     whats_new: Option<whats_new::WhatsNew>,
     peek: peek::Peek,
     menu_stamp: usize,
@@ -659,6 +664,8 @@ impl Root {
             last_failure: None,
             chat: messages::Chat::default(),
             entity_editor: None,
+            playlist_dialog: None,
+            download_choice: None,
             whats_new: None,
             peek: peek::Peek::default(),
             menu_stamp: 0,
@@ -4698,6 +4705,8 @@ impl Render for Root {
             })
             .children(profile::overlays(self, cx))
             .children(edit::render(self, cx))
+            .children(playlists::render(self, cx))
+            .children(download_picker::render(self, cx))
             .child(top_bar::render(self, account, window, cx))
             .when(self.state == State::Cached && !self.settings_open, |el| {
                 el.child(

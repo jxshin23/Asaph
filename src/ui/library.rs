@@ -687,7 +687,7 @@ fn playlists(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
     titled(
         heading(
             "Hear your own playlists and the playlists you've liked:",
-            vec![kinds],
+            vec![super::playlists::create_button(root, cx), kinds],
             root,
             cx,
         ),

@@ -36,6 +36,8 @@ pub struct Session {
     account_key: Option<String>,
     persist: Option<Persist>,
     client_id: Mutex<Option<String>>,
+    /// The songs behind "More of what you like" cards, kept so their menu can open complete.
+    card_songs: Mutex<HashMap<u64, Item>>,
 }
 
 #[derive(serde::Serialize)]
@@ -636,6 +638,18 @@ struct StreamLocation {
     url: String,
 }
 
+#[derive(Deserialize, Default)]
+struct RawStreams {
+    #[serde(default)]
+    http_mp3_128_url: Option<String>,
+    #[serde(default)]
+    hls_mp3_128_url: Option<String>,
+    #[serde(default)]
+    hls_aac_160_url: Option<String>,
+    #[serde(default)]
+    preview_mp3_128_url: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Wrapped {
     track: Option<RawItem>,
@@ -658,6 +672,7 @@ impl Session {
             renewal: Mutex::default(),
             persist: None,
             client_id: Mutex::new(None),
+            card_songs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -866,17 +881,22 @@ impl Session {
     /// Saves a track to `path` as an MP3 with its title, artist, genre, year, link and cover
     /// art written into the file. A real MP3 stream is used when the track has one; otherwise
     /// the AAC stream is converted to MP3. The file only appears at `path` once it is complete.
-    pub fn download_track(&self, item: &Item, path: &Path) -> Result<(), ApiError> {
+    pub fn download_track(
+        &self,
+        item: &Item,
+        path: &Path,
+        sound: Option<crate::transcode::Sound>,
+    ) -> Result<(), ApiError> {
         use std::io::Write;
         const LIMIT: usize = 400 * 1024 * 1024;
         let track = item.track_id.ok_or(ApiError::Format)?;
         enum Source {
-            File(String),
+            File(String, &'static str),
             Mp3(Hls),
             Aac(Hls),
         }
-        let source = match self.progressive_mp3(track) {
-            Ok(url) => Source::File(url),
+        let source = match self.progressive_file(track) {
+            Ok((url, ext)) => Source::File(url, ext),
             Err(_) => {
                 let hls = match self.mp3_stream(track) {
                     Ok(hls) => hls,
@@ -917,7 +937,7 @@ impl Session {
             let mut file = std::io::BufWriter::new(file);
             file.write_all(&tag).map_err(|_| ApiError::Format)?;
             match &source {
-                Source::File(url) => {
+                Source::File(url, ext) => {
                     if !allowed_media_host(url) {
                         return Err(ApiError::Format);
                     }
@@ -933,17 +953,38 @@ impl Session {
                         .with_config()
                         .limit(LIMIT as u64)
                         .reader();
-                    std::io::copy(&mut reader, &mut file).map_err(|_| ApiError::Network)?;
+                    let needs_transcode = *ext != "mp3" || sound.is_some();
+                    if needs_transcode {
+                        let mut audio = Vec::new();
+                        std::io::Read::read_to_end(&mut reader, &mut audio)
+                            .map_err(|_| ApiError::Network)?;
+                        let mp3 = crate::transcode::to_mp3(audio, ext, sound)
+                            .map_err(|_| ApiError::Format)?;
+                        file.write_all(&mp3).map_err(|_| ApiError::Format)?;
+                    } else {
+                        std::io::copy(&mut reader, &mut file).map_err(|_| ApiError::Network)?;
+                    }
                 }
                 Source::Mp3(hls) => {
                     let mut size = tag.len();
+                    // With an equalizer the whole song is needed before it can be re-encoded.
+                    let mut whole = Vec::new();
                     for part in &hls.segments {
                         let bytes = segment(&part.url)?;
                         size += bytes.len();
                         if size > LIMIT {
                             return Err(ApiError::Format);
                         }
-                        file.write_all(&bytes).map_err(|_| ApiError::Format)?;
+                        if sound.is_some() {
+                            whole.extend(bytes);
+                        } else {
+                            file.write_all(&bytes).map_err(|_| ApiError::Format)?;
+                        }
+                    }
+                    if sound.is_some() {
+                        let mp3 = crate::transcode::to_mp3(whole, "mp3", sound)
+                            .map_err(|_| ApiError::Format)?;
+                        file.write_all(&mp3).map_err(|_| ApiError::Format)?;
                     }
                 }
                 Source::Aac(hls) => {
@@ -957,7 +998,8 @@ impl Session {
                             return Err(ApiError::Format);
                         }
                     }
-                    let mp3 = crate::transcode::aac_to_mp3(mp4).map_err(|_| ApiError::Format)?;
+                    let mp3 = crate::transcode::to_mp3(mp4, "mp4", sound)
+                        .map_err(|_| ApiError::Format)?;
                     file.write_all(&mp3).map_err(|_| ApiError::Format)?;
                 }
             }
@@ -972,38 +1014,81 @@ impl Session {
         result
     }
 
-    /// The address of a track's plain MP3 file, when it has one.
-    fn progressive_mp3(&self, track_id: u64) -> Result<String, ApiError> {
+    /// The address of a track's progressive file, when it has one.
+    /// Prefers full-length MP3, then full-length AAC/MP4, then any non-snip progressive.
+    fn progressive_file(&self, track_id: u64) -> Result<(String, &'static str), ApiError> {
         let track: RawMediaTrack = self.get(&format!("/tracks/{track_id}"))?;
         let authorization = track
             .track_authorization
             .filter(|value| value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or(ApiError::Format)?;
-        let transcoding = track
+        let mut best: Option<(u8, bool, RawTranscoding)> = None;
+        for t in track
             .media
             .ok_or(ApiError::Format)?
             .transcodings
             .into_iter()
-            .find(|t| {
-                t.format.protocol == "progressive"
-                    && t.format.mime_type.starts_with("audio/mpeg")
-                    && !t.snipped.unwrap_or(false)
-            })
-            .ok_or(ApiError::Format)?;
-        let path = transcoding
-            .url
-            .strip_prefix(API)
-            .filter(|path| path.starts_with("/media/") && path.len() < 512)
-            .ok_or(ApiError::Format)?;
-        let location: StreamLocation = self.get(&format!(
-            "{path}?track_authorization={}",
-            encode(&authorization)
-        ))?;
-        if allowed_media_host(&location.url) {
-            Ok(location.url)
-        } else {
-            Err(ApiError::Format)
+            .filter(|t| t.format.protocol == "progressive")
+        {
+            let ext = if t.format.mime_type.starts_with("audio/mpeg") {
+                "mp3"
+            } else if t.format.mime_type.starts_with("audio/mp4")
+                || t.format.mime_type.starts_with("audio/aac")
+            {
+                "mp4"
+            } else {
+                continue;
+            };
+            let rank = if ext == "mp3" { 2 } else { 1 };
+            let full = !t.snipped.unwrap_or(false);
+            let better = match &best {
+                None => true,
+                Some((best_rank, best_full, _)) => (full, rank) > (*best_full, *best_rank),
+            };
+            if better {
+                best = Some((rank, full, t));
+            }
         }
+        if let Some((_, _, transcoding)) = best {
+            let ext = if transcoding.format.mime_type.starts_with("audio/mpeg") {
+                "mp3"
+            } else {
+                "mp4"
+            };
+            let path = transcoding
+                .url
+                .strip_prefix(API)
+                .filter(|path| path.starts_with("/media/") && path.len() < 512)
+                .ok_or(ApiError::Format)?;
+            let location: StreamLocation = self.get(&format!(
+                "{path}?track_authorization={}",
+                encode(&authorization)
+            ))?;
+            if allowed_media_host(&location.url) {
+                return Ok((location.url, ext));
+            }
+            log!("track {track_id}: progressive host not allowed: {:?}", host(&location.url));
+        }
+
+        // Fallback: some tracks expose direct/progressive URLs only via /streams.
+        let streams: RawStreams = self
+            .get(&format!(
+                "/tracks/{track_id}/streams?track_authorization={}",
+                encode(&authorization)
+            ))
+            .inspect_err(|e| log!("track {track_id}: progressive streams fallback failed: {e:?}"))?;
+        for (name, ext, url) in [
+            ("http_mp3_128", "mp3", streams.http_mp3_128_url.clone()),
+            ("preview_mp3_128", "mp3", streams.preview_mp3_128_url.clone()),
+        ] {
+            let Some(url) = url else { continue };
+            if allowed_media_host(&url) {
+                log!("track {track_id}: using streams {name} progressive fallback");
+                return Ok((url, ext));
+            }
+            log!("track {track_id}: streams {name} host not allowed: {:?}", host(&url));
+        }
+        Err(ApiError::Format)
     }
 
     fn hls(
@@ -1036,14 +1121,14 @@ impl Session {
             })
             .collect();
         log!("track {track_id} offers: [{}]", offers.join(", "));
-        let protected = transcodings
+        let encrypted = transcodings
             .iter()
             .any(|t| t.format.protocol.ends_with("encrypted-hls"));
-        let transcoding = pick(transcodings).ok_or(if protected {
-            ApiError::Protected
-        } else {
-            ApiError::Format
-        })?;
+        let Some(transcoding) = pick(transcodings) else {
+            // Fallback: some protected/region-limited tracks expose only encrypted transcodings
+            // in /tracks/:id media, but /tracks/:id/streams may still return a usable URL.
+            return self.hls_from_streams(track_id, &authorization, encrypted);
+        };
         let path = transcoding
             .url
             .strip_prefix(API)
@@ -1069,6 +1154,64 @@ impl Session {
             .inspect_err(|_| {
                 log!("track {track_id}: playlist rejected (encrypted, or an unexpected host)")
             })
+    }
+
+    /// Fallback for tracks whose /tracks/:id media has no usable non-encrypted HLS.
+    /// Tries the legacy /tracks/:id/streams endpoint which can return direct stream URLs.
+    fn hls_from_streams(
+        &self,
+        track_id: u64,
+        authorization: &str,
+        encrypted: bool,
+    ) -> Result<Hls, ApiError> {
+        let streams: RawStreams = match self.get(&format!(
+            "/tracks/{track_id}/streams?track_authorization={}",
+            encode(authorization)
+        )) {
+            Ok(s) => s,
+            Err(e) => {
+                log!("track {track_id}: streams fallback failed: {e:?}");
+                return Err(if encrypted {
+                    ApiError::Protected
+                } else {
+                    ApiError::Format
+                });
+            }
+        };
+        // Prefer full MP3 HLS/progressive, then AAC HLS, then preview as last resort.
+        let candidates: Vec<(&str, Option<String>)> = vec![
+            ("hls_mp3_128", streams.hls_mp3_128_url.clone()),
+            ("http_mp3_128", streams.http_mp3_128_url.clone()),
+            ("hls_aac_160", streams.hls_aac_160_url.clone()),
+            ("preview_mp3_128", streams.preview_mp3_128_url.clone()),
+        ];
+        for (name, url) in candidates {
+            let Some(url) = url else { continue };
+            if !allowed_media_host(&url) {
+                log!("track {track_id}: streams {name} host not allowed: {:?}", host(&url));
+                continue;
+            }
+            // Progressive MP3 can be exposed as a single-segment pseudo-HLS.
+            if name == "http_mp3_128" {
+                log!("track {track_id}: using streams {name} progressive url");
+                return Ok(Hls {
+                    init: None,
+                    segments: vec![Segment { url, start_ms: 0 }],
+                    duration_ms: 0,
+                });
+            }
+            match fetch_text(&url, PAGE_LIMIT) {
+                Ok(playlist) => match parse_playlist(&playlist) {
+                    Some(hls) => {
+                        log!("track {track_id}: using streams {name} fallback");
+                        return Ok(hls);
+                    }
+                    None => log!("track {track_id}: streams {name} playlist rejected"),
+                },
+                Err(e) => log!("track {track_id}: streams {name} fetch failed: {e:?}"),
+            }
+        }
+        Err(if encrypted { ApiError::Protected } else { ApiError::Format })
     }
 
     pub fn track(&self, track_id: u64) -> Result<TrackDetail, ApiError> {
@@ -1698,7 +1841,11 @@ impl Session {
 
     pub fn raw_entity(&self, playlist: bool, id: u64) -> Result<serde_json::Value, ApiError> {
         let kind = if playlist { "playlists" } else { "tracks" };
-        self.get(&format!("/{kind}/{id}"))
+        let mut raw: serde_json::Value = self.get(&format!("/{kind}/{id}"))?;
+        if playlist {
+            self.fill_track_stubs(&mut raw);
+        }
+        Ok(raw)
     }
 
     pub fn update_action(
@@ -2121,16 +2268,31 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(",");
             if let Ok(tracks) = self.get::<Vec<RawItem>>(&format!("/tracks?ids={list}")) {
-                artists.extend(
-                    tracks
-                        .into_iter()
-                        .filter_map(|raw| Some((raw.id?.as_u64()?, raw.user?.id?))),
-                );
+                for song in tracks.into_iter().filter_map(item) {
+                    let Some(id) = song.track_id else {
+                        continue;
+                    };
+                    if let Some(artist) = song.user_id {
+                        artists.insert(id, artist);
+                    }
+                    self.keep_card_song(song);
+                }
             }
         }
         for (id, item) in waiting {
             item.seed_artist = artists.get(&id).copied();
         }
+    }
+
+    fn keep_card_song(&self, song: Item) {
+        if let (Some(id), Ok(mut songs)) = (song.track_id, self.card_songs.lock()) {
+            songs.insert(id, song);
+        }
+    }
+
+    /// A card's song, when it has already been looked up.
+    pub fn card_song(&self, track_id: u64) -> Option<Item> {
+        self.card_songs.lock().ok()?.get(&track_id).cloned()
     }
 
     fn wrapped(&self, path: &str) -> Vec<Item> {
@@ -2537,6 +2699,11 @@ fn item(raw: RawItem) -> Option<Item> {
     }
     let id = match (&raw.urn, &raw.id) {
         (Some(urn), _) => clean(urn, 96),
+        // Edit, delete, repost and like all read the number out of the full playlist urn, so a
+        // playlist that came without one is given the same shape.
+        (None, Some(id)) if kind == "playlist" => {
+            format!("soundcloud:playlists:{}", clean(&id.to_string(), 64))
+        }
         (None, Some(id)) => format!("{kind}:{}", clean(&id.to_string(), 64)),
         _ => return None,
     };

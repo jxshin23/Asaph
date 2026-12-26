@@ -444,8 +444,13 @@ pub struct Equalizer {
 
 impl Equalizer {
     pub fn new(rate: u32, channels: usize) -> Self {
-        let rate = rate.max(1) as f32;
         let (gains, character) = target();
+        Self::with(rate, channels, gains, character)
+    }
+
+    /// An equalizer set to these gains and this character, whatever the player is using.
+    pub fn with(rate: u32, channels: usize, gains: [f32; BANDS], character: Character) -> Self {
+        let rate = rate.max(1) as f32;
         let mut eq = Self {
             rate,
             channels: channels.clamp(1, MAX_CHANNELS),

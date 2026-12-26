@@ -23,6 +23,18 @@ pub struct Menu {
     pending: HashSet<u64>,
     from: Option<u64>,
     stamp: usize,
+    /// The id of the card the menu was opened on, once its song has taken its place.
+    card: Option<String>,
+}
+
+/// The song a "More of what you like" card shows. SoundCloud sends the card as a mix built from
+/// that song, and its id ends in the song's number.
+fn card_song(id: &str) -> Option<u64> {
+    id.strip_prefix("soundcloud:system-playlists:personalized-tracks:")?
+        .rsplit(':')
+        .next()?
+        .parse()
+        .ok()
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +47,9 @@ enum Entry {
     Download,
     Cover,
     Edit,
+    Delete,
     Remove,
+    Create,
 }
 
 impl Root {
@@ -58,15 +72,59 @@ impl Root {
                 .and_then(|detail| api::playlist_number(&detail.item.id)),
             _ => None,
         };
-        self.menu = Some(Menu {
+        let mut menu = Menu {
             item,
             at,
             adding: false,
             pending: HashSet::new(),
             from,
             stamp: self.menu_stamp,
-        });
+            card: None,
+        };
+        if let Some(track) = card_song(&menu.item.id) {
+            let Some(song) = self.session.card_song(track) else {
+                // Not looked up yet: show nothing until the whole menu is ready.
+                self.menu = None;
+                self.open_card_menu(menu, track, cx);
+                cx.notify();
+                return;
+            };
+            menu.card = Some(std::mem::replace(&mut menu.item, song).id);
+        }
+        self.menu = Some(menu);
         cx.notify();
+    }
+
+    /// Looks up the song behind a card, then opens its menu.
+    fn open_card_menu(&mut self, mut menu: Menu, track: u64, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let origin = session.clone();
+        let page = self.page;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.track(track) })
+                .await;
+            this.update(cx, |this, cx| {
+                // Drop it if another menu was asked for or the page changed while we waited.
+                if !this.same_session(&origin) || this.menu_stamp != menu.stamp || this.page != page
+                {
+                    return;
+                }
+                // If the lookup failed, the card's own shorter menu is better than none.
+                if let Ok(detail) = found {
+                    let song = Item {
+                        created: detail.created,
+                        ..detail.item
+                    };
+                    menu.card = Some(std::mem::replace(&mut menu.item, song).id);
+                }
+                this.menu = Some(menu);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
@@ -333,11 +391,22 @@ impl Root {
     }
 
     /// Asks where to save, then saves the track there as a tagged MP3 with its cover.
-    fn download_track(&mut self, item: Item, cx: &mut Context<Self>) {
+    pub(super) fn download_track(
+        &mut self,
+        item: Item,
+        sound: Option<crate::transcode::Sound>,
+        label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         if item.track_id.is_none() {
             return;
         }
-        let name = crate::download::file_name(&item.subtitle, &item.title);
+        // The preset goes in the name, so it never replaces the original.
+        let title = match label {
+            Some(label) => format!("{} ({label})", item.title),
+            None => item.title.clone(),
+        };
+        let name = crate::download::file_name(&item.subtitle, &title);
         let chosen = cx.prompt_for_new_path(&crate::download::start_dir(), Some(name.as_str()));
         let session = self.session.clone();
         cx.spawn(async move |_, cx| {
@@ -347,7 +416,7 @@ impl Root {
             let path = crate::download::with_mp3_extension(path);
             let saved = cx
                 .background_executor()
-                .spawn(async move { session.download_track(&item, &path) })
+                .spawn(async move { session.download_track(&item, &path, sound) })
                 .await;
             match saved {
                 Ok(()) => {}
@@ -420,7 +489,7 @@ impl Root {
             }
             Entry::Next => self.play_next(item, cx),
             Entry::Station => self.open_station(&item, cx),
-            Entry::Download => self.download_track(item, cx),
+            Entry::Download => self.pick_download(item, cx),
             Entry::Cover => self.download_cover(item, cx),
             Entry::Edit => match item.track_id {
                 Some(track) => self.edit_track(track, window, cx),
@@ -430,6 +499,12 @@ impl Root {
                     }
                 }
             },
+            Entry::Delete => {
+                if let Some(id) = api::playlist_number(&item.id) {
+                    self.confirm_delete_playlist(id, item.title.clone(), cx)
+                }
+            }
+            Entry::Create => self.new_playlist(item.track_id, window, cx),
             Entry::Remove => {
                 if let Some(playlist) = from {
                     self.change_playlist(playlist, item, true, window, cx)
@@ -466,7 +541,9 @@ pub fn more_button(
             let open = this
                 .menu
                 .as_ref()
-                .is_some_and(|menu| menu.item.id == item.id);
+                .is_some_and(|menu| {
+                    menu.item.id == item.id || menu.card.as_deref() == Some(item.id.as_str())
+                });
             if open {
                 this.close_menu(cx);
             } else {
@@ -550,9 +627,17 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         entries.push((
             Entry::Edit,
             "icons/edit.svg",
-            crate::i18n::tr("Edit").to_owned(),
+            crate::i18n::tr(if track { "Edit" } else { "Edit playlist" }).to_owned(),
             false,
         ));
+        if !track {
+            entries.push((
+                Entry::Delete,
+                "icons/trash.svg",
+                crate::i18n::tr("Delete playlist").to_owned(),
+                false,
+            ));
+        }
     }
     if entries.is_empty() {
         return None;
@@ -600,6 +685,8 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .into_any_element()
         })
         .collect();
+    // "Create playlist" under the list of playlists, holding the track the menu is for.
+    let create = menu.adding && track;
     if menu.adding {
         rows.push(
             div()
@@ -698,6 +785,31 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 }
             }
         }
+    }
+    if create {
+        let key = SharedString::from(format!("menu-create-{}", menu.stamp));
+        let hover = root.fades.value(&key);
+        rows.push(
+            root.fades
+                .pressable(div().id(key.clone()), &key)
+                .h(px(ROW))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
+                .bg(theme::mix(theme::clear(), theme::glass_hover(), hover))
+                .on_hover(root.fades.hover(key))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.run_entry(Entry::Create, window, cx)
+                }))
+                .child(crate::i18n::tr("Create playlist"))
+                .into_any_element(),
+        );
     }
     let count = rows.len() as f32;
     let height = count * ROW + 2. * PAD + if menu.adding { 9. } else { 0. };

@@ -147,7 +147,7 @@ fn ceiling(gain: f32, bass: bool) -> f32 {
     CEILING + DRIVE * (gain - 1.).max(0.) + if bass { BASS_DRIVE } else { 0. }
 }
 
-fn limit(sample: f32) -> f32 {
+pub(crate) fn limit(sample: f32) -> f32 {
     let size = sample.abs();
     if size <= KNEE {
         return sample;

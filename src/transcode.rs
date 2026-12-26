@@ -1,5 +1,6 @@
 //! Turns the AAC audio SoundCloud streams (fragmented MP4) into MP3 bytes, so tracks that
-//! have no MP3 version can still be saved as an MP3 file.
+//! have no MP3 version can still be saved as an MP3 file. The same path puts an equalizer
+//! preset on a download.
 
 use std::io::Cursor;
 
@@ -11,14 +12,22 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
-/// `mp4` is the whole stream: the init segment followed by every media segment.
-pub fn aac_to_mp3(mp4: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+/// The equalizer a download is saved with: the band gains and the preset's character.
+pub type Sound = ([f32; crate::eq::BANDS], crate::eq::Character);
+
+/// `audio` is a whole MP3 (`extension` "mp3"), or a whole MP4 stream ("mp4"): the init
+/// segment followed by every media segment.
+pub fn to_mp3(
+    audio: Vec<u8>,
+    extension: &str,
+    sound: Option<Sound>,
+) -> Result<Vec<u8>, &'static str> {
     let stream = MediaSourceStream::new(
-        Box::new(Cursor::new(mp4)),
+        Box::new(Cursor::new(audio)),
         MediaSourceStreamOptions::default(),
     );
     let mut hint = Hint::new();
-    hint.with_extension("mp4");
+    hint.with_extension(extension);
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -39,6 +48,7 @@ pub fn aac_to_mp3(mp4: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         .map_err(|_| "unsupported audio")?;
 
     let mut encoder: Option<(mp3lame_encoder::Encoder, usize)> = None;
+    let mut equalizer: Option<crate::eq::Equalizer> = None;
     let mut out: Vec<u8> = Vec::new();
     let mut samples: Vec<f32> = Vec::new();
     let mut left: Vec<i16> = Vec::new();
@@ -80,6 +90,17 @@ pub fn aac_to_mp3(mp4: Vec<u8>) -> Result<Vec<u8>, &'static str> {
         let (lame, used) = encoder.as_mut().expect("encoder was just made");
         samples.clear();
         buffer.copy_to_vec_interleaved(&mut samples);
+        if let Some((gains, character)) = sound {
+            let eq = equalizer.get_or_insert_with(|| {
+                crate::eq::Equalizer::with(rate, channels, gains, character)
+            });
+            if !eq.idle() {
+                for (index, sample) in samples.iter_mut().enumerate() {
+                    // The player's limiter, so a big boost bends instead of clipping.
+                    *sample = crate::audio::limit(eq.process(index % channels, *sample));
+                }
+            }
+        }
         let pcm = |value: f32| (value.clamp(-1., 1.) * 32767.) as i16;
         let written = if *used == 1 {
             left.clear();

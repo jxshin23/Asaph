@@ -129,6 +129,8 @@ impl Root {
         self.profile_menu = false;
         self.menu = None;
         self.entity_editor = None;
+        self.playlist_dialog = None;
+        self.download_choice = None;
         self.last_failure = None;
         self.chat = Default::default();
         self.profile = Default::default();

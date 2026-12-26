@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::input::TextInput;
 use super::{Page, Root, artwork, glass};
+use crate::api::SearchKind;
 use crate::theme;
 use crate::thumb;
 
@@ -461,6 +462,10 @@ pub struct Editor {
     prefix: String,
     wave_bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
+    /// The Tracks tab's search for songs to add, and what it last found.
+    search: Entity<TextInput>,
+    found: Option<Vec<(u64, String)>>,
+    searching: bool,
 }
 
 impl Editor {
@@ -549,7 +554,11 @@ impl Root {
         if self.library.user_id.is_none() {
             return;
         }
+        let search = text_input("Search for songs to add", "", 120, cx);
         self.entity_editor = Some(Editor {
+            search,
+            found: None,
+            searching: false,
             playlist,
             id,
             tab: 0,
@@ -864,6 +873,63 @@ impl Root {
         }
     }
 
+    fn search_entity_tracks(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.entity_editor.as_mut() else {
+            return;
+        };
+        let query = editor.search.read(cx).text().trim().to_owned();
+        if query.is_empty() || editor.searching {
+            return;
+        }
+        editor.searching = true;
+        let id = editor.id;
+        cx.notify();
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.search_section(&query, SearchKind::Tracks) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(editor) = this
+                    .entity_editor
+                    .as_mut()
+                    .filter(|editor| editor.playlist && editor.id == id)
+                else {
+                    return;
+                };
+                editor.searching = false;
+                editor.found = found.ok().map(|found| {
+                    found
+                        .tracks
+                        .into_iter()
+                        .filter_map(|item| {
+                            let title = format!("{} — {}", item.subtitle, item.title);
+                            Some((item.track_id?, title))
+                        })
+                        .collect()
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_entity_track(&mut self, id: u64, name: String, cx: &mut Context<Self>) {
+        if let Some(editor) = self.entity_editor.as_mut()
+            && editor.tracks.len() < TRACKS_MAX
+            && !editor.tracks.iter().any(|(track, _)| *track == id)
+        {
+            editor.tracks.push((id, name));
+            cx.notify();
+        }
+    }
+
     fn save_entity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.entity_editor.as_ref() else {
             return;
@@ -1067,6 +1133,7 @@ impl Root {
     fn after_entity_saved(&mut self, playlist: bool, id: u64, cx: &mut Context<Self>) {
         self.own_playlists = None;
         if playlist {
+            self.load_library_view(cx);
             self.fetched
                 .retain(|page, _| !matches!(page, Page::Playlist(_)));
             let key = self.playlist_page(&format!("soundcloud:playlists:{id}"));
@@ -1110,6 +1177,90 @@ fn text_input(
         input.set_text(&text, cx);
         input
     })
+}
+
+/// The search box of the Tracks tab and the songs it found, each with a button that adds it.
+fn add_songs(editor: &Editor, root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let input = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .on_action(cx.listener(|this, _: &super::input::Submit, _, cx| {
+            this.search_entity_tracks(cx)
+        }))
+        .child(
+            super::field::field("ed-search", &editor.search, None, root, cx)
+                .flex_1()
+                .min_w_0(),
+        )
+        .child(
+            small_button("ed-search-go".into(), "icons/search.svg", 0., root).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.search_entity_tracks(cx)),
+            ),
+        );
+    let status = if editor.searching {
+        Some("Searching...")
+    } else if editor.found.as_ref().is_some_and(Vec::is_empty) {
+        Some("Nothing found.")
+    } else {
+        None
+    };
+    let results = editor
+        .found
+        .iter()
+        .flatten()
+        .take(8)
+        .enumerate()
+        .map(|(index, (id, name))| {
+            let id = *id;
+            let added = editor.tracks.iter().any(|(track, _)| *track == id);
+            let chosen = name.clone();
+            div()
+                .h(px(36.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .child(name.clone()),
+                )
+                .child(
+                    small_button(
+                        format!("ed-add-{index}").into(),
+                        if added {
+                            "icons/check.svg"
+                        } else {
+                            "icons/playlist_add.svg"
+                        },
+                        0.,
+                        root,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.add_entity_track(id, chosen.clone(), cx)
+                    })),
+                )
+        });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pb(px(10.))
+        .border_b_1()
+        .border_color(theme::stroke())
+        .child(input)
+        .children(status.map(|text| {
+            div()
+                .text_size(px(12.5))
+                .text_color(theme::fg_3())
+                .child(crate::i18n::tr(text))
+        }))
+        .children(results)
+        .into_any_element()
 }
 
 fn small_button(
@@ -1603,6 +1754,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .child(crate::i18n::tr("Loading...")),
         );
     } else if editor.playlist && editor.tab == 1 {
+        content = content.child(add_songs(editor, root, cx));
         if editor.tracks.is_empty() {
             content = content.child(
                 div()
