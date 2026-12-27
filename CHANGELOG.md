@@ -6,12 +6,10 @@ publishes it as the release notes on GitHub. The release workflow fails if the s
 
 Use `###` for a group heading and `-` for each change. Keep each change to a line or two.
 
-## 2.5.8
+## 2.5.9
 
-### Added
-- Option to create and edit playlist as the original SoundCloud 
-
-### Changed
-- You can now download songs with all the equalizer presets 
 ### Fixed
-- right click context menu not working under more of what u like 
+- Feed stopping after the first 40 posts
+- Songs sometimes playing slow and low-pitched, even with speed and pitch set to Normal
+- Pitch not settling exactly back to Normal after being changed
+- The feed keeps loading older posts as you scroll, and playback from the feed carries on into them

@@ -301,7 +301,8 @@ impl Tempo {
             // The pitch glides per frame, not per hop, so bends are smooth.
             if self.ratio != target {
                 self.ratio += (target - self.ratio) * RATIO_GLIDE;
-                if (self.ratio - target).abs() < 1e-6 {
+                // Not much smaller: near 1.0 an f32 stops moving a few 1e-5 short.
+                if (self.ratio - target).abs() < 1e-4 {
                     self.ratio = target;
                 }
             }
@@ -420,6 +421,22 @@ mod tests {
             let wanted = (std::f32::consts::TAU * 440. * n as f32 / 44100.).sin() * 0.5;
             assert!((sample - wanted).abs() < 1e-3, "frame {n}");
         }
+    }
+
+    #[test]
+    fn going_back_to_normal_settles_exactly() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        set(0.85, -3.);
+        let mut tempo = Tempo::new(44100, 1);
+        let mut out = Vec::new();
+        tempo.push(&vec![0.25; 44100]);
+        tempo.pull(&mut out);
+        set(1., 0.);
+        tempo.push(&vec![0.25; 44100 * 3]);
+        tempo.pull(&mut out);
+        assert_eq!(tempo.speed, 1.);
+        assert_eq!(tempo.semitones, 0.);
+        assert_eq!(tempo.ratio, 1.);
     }
 
     #[test]

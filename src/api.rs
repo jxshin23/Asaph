@@ -14,6 +14,8 @@ mod plays;
 
 const SITE: &str = "https://soundcloud.com";
 const API: &str = "https://api-v2.soundcloud.com";
+/// The first page of the feed; each page says where the next one is.
+const FEED_PATH: &str = "/stream?limit=40&linked_partitioning=1";
 const LIBRARY_PAGES: usize = 5;
 const GRAPH: &str = "https://graph.soundcloud.com/graphql";
 const ASSETS: &str = "https://a-v2.sndcdn.com/assets/";
@@ -390,6 +392,10 @@ pub struct Library {
     pub avatar: Option<String>,
     pub shelves: Vec<Shelf>,
     pub feed: Vec<Item>,
+    /// Where the next page of the feed is; `None` once there are no older posts. Not cached: it
+    /// only makes sense right after the pages before it were read.
+    #[serde(skip)]
+    pub feed_next: Option<String>,
     pub user_id: Option<u64>,
     pub liked: HashSet<u64>,
 }
@@ -791,7 +797,7 @@ impl Session {
     pub fn complete_library(&self, library: &mut Library) {
         if let Some(id) = library.user_id {
             std::thread::scope(|scope| {
-                let feed = scope.spawn(|| self.feed_items("/stream?limit=40"));
+                let feed = scope.spawn(|| self.feed_page(None));
                 let liked = scope.spawn(|| self.liked_ids().unwrap_or_default());
                 let recent = scope.spawn(|| self.wrapped("/me/play-history/tracks?limit=24"));
                 let at = usize::from(
@@ -813,7 +819,8 @@ impl Session {
                     "Your likes",
                     self.wrapped(&format!("/users/{id}/track_likes?limit=24")),
                 ));
-                library.feed = feed.join().unwrap_or_default();
+                (library.feed, library.feed_next) =
+                    feed.join().ok().and_then(Result::ok).unwrap_or_default();
                 library.liked = liked.join().unwrap_or_default();
                 library.followings = self.following_ids(id).unwrap_or_default();
                 library.suggested = self.suggested(0);
@@ -2299,37 +2306,40 @@ impl Session {
         self.try_wrapped(path).unwrap_or_default()
     }
 
-    /// The stream: each entry also says who posted or reposted it, and when.
-    fn feed_items(&self, path: &str) -> Vec<Item> {
-        self.get::<Page<Wrapped>>(path)
-            .map(|page| {
-                page.collection
-                    .into_iter()
-                    .filter_map(|entry| {
-                        let reposted = entry
-                            .kind
-                            .as_deref()
-                            .is_some_and(|kind| kind.ends_with("repost"));
-                        let actor = entry.user.as_ref();
-                        let name = actor
-                            .and_then(|user| user.username.as_deref())
-                            .map(|name| clean(name, 120));
-                        let actor_id = actor.and_then(|user| user.id);
-                        let avatar = actor
-                            .and_then(|user| user.avatar_url.as_deref())
-                            .and_then(artwork_url);
-                        let posted = clean(entry.created_at.as_deref().unwrap_or_default(), 32);
-                        let mut found = item(entry.track.or(entry.playlist)?)?;
-                        found.actor = name;
-                        found.actor_id = actor_id;
-                        found.actor_avatar = avatar;
-                        found.reposted = reposted;
-                        found.posted = posted;
-                        Some(found)
-                    })
-                    .collect()
+    /// One page of the stream, newest first, and where the page of older posts is. `next` is
+    /// what the page before returned, or `None` for the newest posts. Each entry also says who
+    /// posted or reposted it, and when.
+    pub fn feed_page(&self, next: Option<&str>) -> Result<(Vec<Item>, Option<String>), ApiError> {
+        let path = next.unwrap_or(FEED_PATH);
+        let page: Page<Wrapped> = self.get(path)?;
+        let next = feed_continuation(page.next_href.as_deref(), path);
+        let items = page
+            .collection
+            .into_iter()
+            .filter_map(|entry| {
+                let reposted = entry
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| kind.ends_with("repost"));
+                let actor = entry.user.as_ref();
+                let name = actor
+                    .and_then(|user| user.username.as_deref())
+                    .map(|name| clean(name, 120));
+                let actor_id = actor.and_then(|user| user.id);
+                let avatar = actor
+                    .and_then(|user| user.avatar_url.as_deref())
+                    .and_then(artwork_url);
+                let posted = clean(entry.created_at.as_deref().unwrap_or_default(), 32);
+                let mut found = item(entry.track.or(entry.playlist)?)?;
+                found.actor = name;
+                found.actor_id = actor_id;
+                found.actor_avatar = avatar;
+                found.reposted = reposted;
+                found.posted = posted;
+                Some(found)
             })
-            .unwrap_or_default()
+            .collect();
+        Ok((items, next))
     }
 
     fn try_wrapped(&self, path: &str) -> Option<Vec<Item>> {
@@ -2860,6 +2870,19 @@ pub enum PeopleKind {
 fn continuation(href: Option<&str>, offset: Option<&str>) -> Option<String> {
     next_offset(href).filter(|cursor| Some(cursor.as_str()) != offset)
 }
+/// The path of the feed page after `current`. The server's `next_href` is followed whole, as
+/// the stream's cursor is not always a plain offset, but only if it is another stream page on
+/// the API, so the sign-in is never sent anywhere else.
+fn feed_continuation(href: Option<&str>, current: &str) -> Option<String> {
+    let query = href?.strip_prefix(API)?.strip_prefix("/stream?")?;
+    // `request` adds these two itself.
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| !part.starts_with("client_id=") && !part.starts_with("app_locale="))
+        .collect();
+    let next = format!("/stream?{}", kept.join("&"));
+    (next.len() <= 1024 && next != current).then_some(next)
+}
 fn next_offset(href: Option<&str>) -> Option<String> {
     href.and_then(|href| {
         href.split(['?', '&'])
@@ -3152,6 +3175,25 @@ mod tests {
             Some("abc")
         );
         assert_eq!(continuation(Some("/likes?offset=bad/offset"), None), None);
+        assert_eq!(
+            feed_continuation(
+                Some("https://api-v2.soundcloud.com/stream?offset=a%2Cb&limit=40&client_id=x"),
+                FEED_PATH,
+            )
+            .as_deref(),
+            Some("/stream?offset=a%2Cb&limit=40")
+        );
+        assert_eq!(
+            feed_continuation(Some("https://elsewhere.example/stream?offset=1"), FEED_PATH),
+            None
+        );
+        assert_eq!(
+            feed_continuation(
+                Some("https://api-v2.soundcloud.com/stream?offset=1"),
+                "/stream?offset=1"
+            ),
+            None
+        );
     }
     #[test]
     fn only_sndcdn_images_pass() {

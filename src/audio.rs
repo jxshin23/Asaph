@@ -579,9 +579,8 @@ struct Playback {
 
 fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
     let mut device = DeviceSinkBuilder::open_default_sink().ok();
-    let mut player = device
-        .as_ref()
-        .map(|device| Player::connect_new(device.mixer()));
+    // One per song, made once its sample rate is known (see below).
+    let mut player: Option<Player> = None;
     let mut volume = 1.;
     let mut current: Option<Playback> = None;
     let mut paused = false;
@@ -610,15 +609,10 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 let load = match command {
                     Command::Load(hls, position, head) => {
                         paused = false;
-                        if player.is_none() {
+                        if device.is_none() {
                             device = DeviceSinkBuilder::open_default_sink()
                                 .map_err(|e| log!("cannot open the audio output: {e:?}"))
                                 .ok();
-                            player = device.as_ref().map(|device| {
-                                let fresh = Player::connect_new(device.mixer());
-                                fresh.set_volume(volume);
-                                fresh
-                            });
                         }
                         Some((hls, position, head))
                     }
@@ -637,9 +631,8 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                         if let Some(playback) = current.take() {
                             playback.queue.cancel();
                         }
-                        if let Some(player) = &player {
-                            player.clear();
-                        }
+                        // Dropping the player silences it.
+                        player = None;
                         None
                     }
                     Command::Volume(level) => {
@@ -654,9 +647,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                     if let Some(playback) = current.take() {
                         playback.queue.cancel();
                     }
-                    if let Some(player) = &player {
-                        player.clear();
-                    }
+                    player = None;
                     current = Some(start(hls, position, head));
                 }
                 if let Some(player) = &player {
@@ -670,12 +661,21 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let (Some(playback), Some(player)) = (current.as_mut(), &player)
+        if let (Some(playback), Some(device)) = (current.as_mut(), &device)
             && !playback.attached
             && let Some(&(rate, channels)) = playback.queue.format.get()
             && let (Some(rate), Some(channels)) = (NonZero::new(rate), NonZero::new(channels))
         {
-            player.append(QueueSource {
+            // rodio reads a player's sample rate and channel count once, when its first sound
+            // starts, and keeps them. A reused player plays a 48 kHz song that follows a
+            // 44.1 kHz one slow and low, so each song gets its own, and it joins the mixer
+            // only after the song is on it, so the first samples are read right too.
+            let (fresh, output) = Player::new();
+            fresh.set_volume(volume);
+            if paused {
+                fresh.pause();
+            }
+            fresh.append(QueueSource {
                 queue: playback.queue.clone(),
                 chunk: Vec::new(),
                 cursor: 0,
@@ -692,17 +692,16 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 raw: Vec::new(),
                 silence: 0,
             });
+            device.mixer().add(output);
+            player = Some(fresh);
             playback.attached = true;
             log!("decoding works: {rate} Hz, {channels} channels");
-            if !paused {
-                player.play();
-            }
         }
         let next = match &current {
             None => Status::default(),
             Some(playback) => {
                 let queue = &playback.queue;
-                let failed = queue.failed.load(Ordering::SeqCst) || player.is_none();
+                let failed = queue.failed.load(Ordering::SeqCst) || device.is_none();
                 let done = queue.done.load(Ordering::SeqCst);
                 let empty = queue.empty();
                 let played_ms = queue
@@ -713,10 +712,8 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                             / (u64::from(rate) * u64::from(channels.max(1))).max(1)
                     })
                     .unwrap_or(0);
-                let ended = !failed
-                    && done
-                    && empty
-                    && player.as_ref().is_some_and(|player| player.empty());
+                let ended =
+                    !failed && done && empty && player.as_ref().is_none_or(|player| player.empty());
                 Status {
                     loaded: true,
                     playing: !paused && !failed && !ended,

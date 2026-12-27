@@ -54,6 +54,8 @@ impl Root {
         {
             let (user, next, request) = (more.user, more.next.clone(), now.queue_id);
             self.continue_likes(user, next, request, cx);
+        } else if now.source == Some(List::Feed) {
+            self.load_more_feed(cx);
         } else if let Some((user, tab)) = now.tab
             && let Some(next) = self
                 .user_view
@@ -554,6 +556,9 @@ impl Root {
                 .as_ref()
                 .is_none_or(|v| v.loading || v.next.is_some())
         {
+            now.waiting = true;
+            self.top_up_queue(cx);
+        } else if now.source == Some(List::Feed) && self.library.feed_next.is_some() {
             now.waiting = true;
             self.top_up_queue(cx);
         } else if wrap && !now.queue.is_empty() {

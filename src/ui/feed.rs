@@ -92,6 +92,25 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     card(List::Feed, real, &tracks[real], root, cx)
                 },
             ))
+        })
+        .when(root.feed_more.loading, |el| {
+            el.child(
+                div()
+                    .p(px(8.))
+                    .text_color(theme::fg_3())
+                    .child(crate::i18n::tr("Loading more\u{2026}")),
+            )
+        })
+        .when(root.feed_more.failed.is_some(), |el| {
+            el.child(
+                div()
+                    .id("feed-retry")
+                    .p(px(8.))
+                    .cursor_pointer()
+                    .text_color(theme::accent())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.load_more_feed(cx)))
+                    .child(crate::i18n::tr("Try again")),
+            )
         });
     let width = super::side::WIDTH + SIDE_GAP;
     page().track_scroll(&root.feed_scroll.handle).child(

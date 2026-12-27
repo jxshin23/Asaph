@@ -447,6 +447,7 @@ pub struct Root {
     shelf_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
     lazy: lazy::Store,
     feed_scroll: scroll::Smooth,
+    feed_more: FeedMore,
     detail_scroll: scroll::Smooth,
     settings_scroll: scroll::Smooth,
     settings_closed: HashSet<&'static str>,
@@ -605,6 +606,33 @@ struct Continuation {
 }
 
 const QUEUE_AHEAD: usize = 3;
+/// The next page of the feed is asked for when less than this is left to scroll.
+const FEED_AHEAD: f32 = 2000.;
+/// After a page of the feed fails, scrolling tries it again once this has passed.
+const FEED_RETRY: Duration = Duration::from_secs(10);
+/// Pages in a row with nothing new before the feed is taken to be over.
+const FEED_BARREN: u8 = 5;
+
+/// How loading older posts into the feed is going.
+#[derive(Default)]
+struct FeedMore {
+    loading: bool,
+    failed: Option<Instant>,
+    barren: u8,
+}
+
+/// Adds a page to the end of the feed, leaving out posts already listed, and returns what was
+/// added. The same song posted and then reposted counts as two posts.
+fn append_feed(feed: &mut Vec<Item>, page: Vec<Item>) -> Vec<Item> {
+    let key = |item: &Item| (item.id.clone(), item.actor_id, item.posted.clone());
+    let mut known: HashSet<_> = feed.iter().map(key).collect();
+    let fresh: Vec<Item> = page
+        .into_iter()
+        .filter(|item| known.insert(key(item)))
+        .collect();
+    feed.extend(fresh.iter().cloned());
+    fresh
+}
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -709,6 +737,7 @@ impl Root {
             library_view: LibraryView::default(),
             likes_grid: true,
             feed_reposts: true,
+            feed_more: FeedMore::default(),
             viewport_h: 0.,
             feed_side: false,
             settings: loaded.clone(),
@@ -1136,6 +1165,8 @@ impl Root {
                 match result {
                     Ok(library) => {
                         this.library = library;
+                        this.feed_more.failed = None;
+                        this.feed_more.barren = 0;
                         this.cache_account(cx);
                         this.fetch_images(cx);
                         this.fetch_waves(cx);
@@ -2989,6 +3020,93 @@ impl Root {
         }
     }
 
+    fn more_feed_if_near_end(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Feed
+            || self.state != State::Ready
+            || self
+                .feed_more
+                .failed
+                .is_some_and(|at| at.elapsed() < FEED_RETRY)
+        {
+            return;
+        }
+        let handle = &self.feed_scroll.handle;
+        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
+        if left < FEED_AHEAD {
+            self.load_more_feed(cx);
+        }
+    }
+
+    /// Loads the next, older page of the feed, if there is one and none is on its way.
+    fn load_more_feed(&mut self, cx: &mut Context<Self>) {
+        if self.feed_more.loading {
+            return;
+        }
+        let Some(next) = self.library.feed_next.clone() else {
+            return;
+        };
+        self.feed_more.loading = true;
+        self.feed_more.failed = None;
+        cx.notify();
+        let session = self.session.clone();
+        let origin = session.clone();
+        let requested = next.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.feed_page(Some(&next)) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.feed_more.loading = false;
+                // Signed out, or the feed was refreshed while this page was on its way.
+                if !this.same_session(&origin)
+                    || this.library.feed_next.as_ref() != Some(&requested)
+                {
+                    cx.notify();
+                    return;
+                }
+                let Ok((items, next)) = result else {
+                    this.feed_more.failed = Some(Instant::now());
+                    if let Some(now) = this
+                        .now
+                        .as_mut()
+                        .filter(|now| now.source == Some(List::Feed))
+                    {
+                        now.waiting = false;
+                    }
+                    cx.notify();
+                    return;
+                };
+                let fresh = append_feed(&mut this.library.feed, items);
+                this.feed_more.barren = if fresh.is_empty() {
+                    this.feed_more.barren.saturating_add(1)
+                } else {
+                    0
+                };
+                this.library.feed_next = next.filter(|_| this.feed_more.barren < FEED_BARREN);
+                let waves = fresh
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                this.request_waves(waves, cx);
+                this.request_sets(&fresh, cx);
+                this.extend_queue(List::Feed, &fresh);
+                // The queue had run out while this page was loading: carry on.
+                if let Some(now) = this
+                    .now
+                    .as_mut()
+                    .filter(|now| now.waiting && now.source == Some(List::Feed))
+                {
+                    now.waiting = false;
+                    this.advance(this.repeat == Repeat::All, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn liked(&self) -> bool {
         self.current_track()
             .is_some_and(|track| self.library.liked.contains(&track))
@@ -3328,6 +3446,8 @@ impl Root {
                 match result {
                     Ok(library) => {
                         this.library = library;
+                        this.feed_more.failed = None;
+                        this.feed_more.barren = 0;
                         this.state = State::Ready;
                         this.cache_account(cx);
                         if matches!(this.page, Page::Library(_)) {
@@ -4559,6 +4679,7 @@ impl Render for Root {
             self.request_images(wanted, cx);
         }
         self.more_likes_if_near_end(cx);
+        self.more_feed_if_near_end(cx);
         self.more_user_if_near_end(cx);
         self.more_people_if_near_end(cx);
         self.lyrics_tick(cx);

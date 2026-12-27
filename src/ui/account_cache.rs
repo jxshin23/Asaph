@@ -8,6 +8,8 @@ use std::path::Path;
 
 const FILE: &str = "account-v1.dat";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Posts of the feed kept for the next start: one page. A long scroll would outgrow the file.
+const CACHED_FEED: usize = 40;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Snapshot {
@@ -64,10 +66,11 @@ impl Root {
         let Ok(path) = storage::path(FILE) else {
             return;
         };
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             library: self.library.clone(),
             view: self.library_view.clone(),
         };
+        snapshot.library.feed.truncate(CACHED_FEED);
         let session = self.session.clone();
         self.cache_revision = self.cache_revision.wrapping_add(1);
         let revision = self.cache_revision;
