@@ -175,6 +175,7 @@ impl Root {
                     return;
                 };
                 let art = next.artwork.clone();
+                now.added.insert(next.id.clone());
                 now.original.push(next.clone());
                 now.queue.push(next);
                 now.index = now.queue.len() - 1;
@@ -250,6 +251,23 @@ impl Root {
             Some(List::Profile) => self.user_view.as_ref().map(|view| (view.id, view.tab)),
             _ => None,
         };
+        let from_tab = self
+            .user_view
+            .as_ref()
+            .filter(|view| match source {
+                Some(List::Profile) => true,
+                // A playlist or album started from the profile that is on screen.
+                Some(List::Set(key)) => {
+                    self.page == Page::User(view.id)
+                        && self
+                            .playlist_urns
+                            .borrow()
+                            .get(&key)
+                            .is_some_and(|urn| view.items().iter().any(|item| &item.id == urn))
+                }
+                _ => false,
+            })
+            .map(|view| (view.id, view.tab));
         let liker = match source {
             Some(List::Likes) => self.user_view.as_ref().map(|view| view.id),
             Some(List::People) => self
@@ -284,11 +302,17 @@ impl Root {
             waiting: false,
             history_pending: false,
             source,
+            added: HashSet::new(),
+            picked: 0,
+            from_tab,
             tab,
             more,
             autoplay: false,
         });
         self.start_current(cx);
+        if let Some(now) = self.now.as_mut() {
+            now.picked = now.request;
+        }
         self.top_up_queue(cx);
     }
 
@@ -723,11 +747,26 @@ impl Root {
         let Some(track) = item.track_id else {
             return;
         };
+        let origin = now.origin(&item.id);
+        let playlist = match (now.source, origin) {
+            (Some(List::Set(key)), crate::plays::Origin::Profile { .. }) => self
+                .playlist_urns
+                .borrow()
+                .get(&key)
+                .filter(|urn| urn.starts_with("soundcloud:playlists:"))
+                .cloned()
+                .zip(now.original.iter().position(|other| other.id == item.id)),
+            _ => None,
+        };
         let playing = crate::plays::Playing {
             request: now.request,
             track,
             user,
             permalink: item.permalink.clone(),
+            position: now.index,
+            origin,
+            playlist,
+            picked: now.picked == now.request,
         };
         self.plays
             .observe(&self.session, playing, status, self.repeat == Repeat::One);
@@ -735,6 +774,20 @@ impl Root {
 }
 
 impl NowPlaying {
+    /// Where a play report says this song came from. Only places whose names have been seen
+    /// on the website are told apart; anything else is `Other` rather than a guess.
+    fn origin(&self, id: &str) -> crate::plays::Origin {
+        use crate::plays::Origin;
+        if self.added.contains(id) {
+            return Origin::Other;
+        }
+        match (self.source, self.from_tab) {
+            (Some(List::Feed), _) => Origin::Feed,
+            (source, _) if Root::likes_source(source) => Origin::Likes,
+            (Some(List::Profile | List::Set(_)), Some((user, tab))) => Origin::profile(user, tab),
+            _ => Origin::Other,
+        }
+    }
     fn begin_track(&mut self) {
         self.request += 1;
         self.autoplay = false;
@@ -782,6 +835,25 @@ mod tests {
         let more = now.more.unwrap();
         assert!(more.loading && !more.resume);
         assert_eq!(more.next.as_deref(), Some("cursor"));
+    }
+    #[test]
+    fn play_reports_know_where_a_song_came_from() {
+        use crate::plays::Origin;
+        let mut now = NowPlaying {
+            source: Some(List::MyLikes),
+            ..Default::default()
+        };
+        now.added.insert("added".into());
+        assert_eq!(now.origin("liked"), Origin::Likes);
+        assert_eq!(now.origin("added"), Origin::Other);
+        now.source = Some(List::Feed);
+        assert_eq!(now.origin("post"), Origin::Feed);
+        now.source = Some(List::Profile);
+        now.from_tab = Some((5, api::Tab::Tracks));
+        assert_eq!(now.origin("track"), Origin::profile(5, api::Tab::Tracks));
+        now.source = Some(List::Set(9));
+        now.from_tab = Some((5, api::Tab::Albums));
+        assert_eq!(now.origin("track"), Origin::profile(5, api::Tab::Albums));
     }
     #[test]
     fn history_needs_playback_and_only_fires_once() {

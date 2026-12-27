@@ -592,6 +592,12 @@ pub struct NowPlaying {
     waiting: bool,
     history_pending: bool,
     source: Option<List>,
+    /// Songs that did not come from that list: added by hand, or by autoplay.
+    added: HashSet<String>,
+    /// The `request` of the song that was clicked.
+    picked: u64,
+    /// The profile tab the song was clicked on, for play reports.
+    from_tab: Option<(u64, api::Tab)>,
     tab: Option<(u64, api::Tab)>,
     more: Option<Continuation>,
     autoplay: bool,

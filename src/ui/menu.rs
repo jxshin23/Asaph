@@ -310,6 +310,7 @@ impl Root {
                     now.queue.insert(at, item.clone());
                     at += 1;
                     if !now.original.iter().any(|queued| queued.id == item.id) {
+                        now.added.insert(item.id.clone());
                         now.original.push(item);
                     }
                 }

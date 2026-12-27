@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use crate::api::{ApiError, PlayInfo, Session};
+use crate::api::{ApiError, PlayInfo, Session, Tab};
 use crate::audio::Status;
 
 const CHECKPOINT: Duration = Duration::from_secs(30);
@@ -18,6 +18,68 @@ const STALL: Duration = Duration::from_secs(1);
 const APPLICATION: u64 = 46941;
 const APP_VERSION: &str = "1797597402";
 
+/// Where a listen was started from, for the places whose website names have been seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    Feed,
+    Likes,
+    /// One of the tabs of this person's profile.
+    Profile {
+        user: u64,
+        page: &'static str,
+        source: &'static str,
+    },
+    /// Anywhere else: reported without a `source`, as a play from the track's page.
+    Other,
+}
+
+impl Origin {
+    /// A tab of `user`'s profile. The All tab has not been seen, so it is `Other`.
+    pub fn profile(user: u64, tab: Tab) -> Self {
+        let (page, source) = match tab {
+            Tab::Popular => ("users:popular-tracks", "user-popular_tracks"),
+            Tab::Tracks => ("users:tracks", "user-tracks"),
+            Tab::Albums => ("users:albums", "user-albums"),
+            Tab::Playlists => ("users:playlists", "user-playlists"),
+            Tab::Reposts => ("users:reposts", "user-reposts"),
+            Tab::All | Tab::Likes => return Origin::Other,
+        };
+        Origin::Profile { user, page, source }
+    }
+
+    fn source(self) -> Option<&'static str> {
+        match self {
+            Origin::Feed => Some("stream"),
+            Origin::Likes => Some("user-track_likes"),
+            Origin::Profile { source, .. } => Some(source),
+            Origin::Other => None,
+        }
+    }
+
+    /// The website's `page_name` and `page_urn` for a play of `track`.
+    fn page(self, track: u64) -> (&'static str, Option<String>) {
+        match self {
+            Origin::Feed => ("stream:main", None),
+            Origin::Profile { user, page, .. } => (page, Some(format!("soundcloud:users:{user}"))),
+            Origin::Likes | Origin::Other => {
+                ("tracks:main", Some(format!("soundcloud:tracks:{track}")))
+            }
+        }
+    }
+
+    /// Whose repost it was, when played from a profile's Reposts tab.
+    fn reposted_by(self) -> Option<String> {
+        match self {
+            Origin::Profile {
+                user,
+                source: "user-reposts",
+                ..
+            } => Some(format!("soundcloud:users:{user}")),
+            _ => None,
+        }
+    }
+}
+
 /// The track the player is on. `request` changes every time a track is started.
 #[derive(Clone)]
 pub struct Playing {
@@ -25,6 +87,19 @@ pub struct Playing {
     pub track: u64,
     pub user: u64,
     pub permalink: Option<String>,
+    /// Where in the queue the track sits.
+    pub position: usize,
+    pub origin: Origin,
+    /// The playlist or album being played from a profile, and the track's place in it.
+    pub playlist: Option<(String, usize)>,
+    /// Clicked by the person, rather than reached because the queue moved on.
+    pub picked: bool,
+}
+
+impl Playing {
+    fn trigger(&self) -> &'static str {
+        if self.picked { "manual" } else { "auto" }
+    }
 }
 
 struct Listen {
@@ -116,9 +191,11 @@ impl Plays {
         if !listen.active {
             if audible && advanced {
                 let trigger = if listen.finished && repeating {
+                    // Nobody clicked for this one, or for the reports that follow it.
+                    listen.playing.picked = false;
                     "repeat"
                 } else {
-                    "auto"
+                    listen.playing.trigger()
                 };
                 listen.active = true;
                 listen.finished = false;
@@ -141,10 +218,22 @@ impl Plays {
         };
         if let Some(reason) = stopped {
             listen.active = false;
-            send(&self.reports, listen, "pause", Some(reason), "auto");
+            send(
+                &self.reports,
+                listen,
+                "pause",
+                Some(reason),
+                listen.playing.trigger(),
+            );
         } else if audible && now.duration_since(listen.reported_at) >= CHECKPOINT {
             listen.reported_at = now;
-            send(&self.reports, listen, "checkpoint", None, "auto");
+            send(
+                &self.reports,
+                listen,
+                "checkpoint",
+                None,
+                listen.playing.trigger(),
+            );
         }
     }
 
@@ -153,7 +242,8 @@ impl Plays {
         if let Some(listen) = self.listen.take()
             && listen.active
         {
-            send(&self.reports, &listen, "pause", Some(reason), "auto");
+            let trigger = listen.playing.trigger();
+            send(&self.reports, &listen, "pause", Some(reason), trigger);
         }
     }
 
@@ -202,17 +292,17 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
         return;
     };
     let urn = format!("soundcloud:tracks:{track}");
+    let (page_name, page_urn) = playing.origin.page(track);
     let mut payload = serde_json::json!({
-        "page_name": "tracks:main",
-        "page_urn": urn,
+        "page_name": page_name,
         "track_length": report.duration_ms,
         "player_type": "MaestroHLSMSE",
-        "quality": "sq",
+        "quality": quality(info.preset.as_deref()),
         "audio_quality_mode": "standard",
         "app_state": "foreground",
         "action": report.action,
         "trigger": report.trigger,
-        "query_position": 0,
+        "query_position": playing.position,
         "queue_id": queue,
         "queue_source_id": source,
         "track": urn,
@@ -228,6 +318,17 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
     });
     let optional = [
         ("preset", info.preset.clone()),
+        ("page_urn", page_urn),
+        ("source", playing.origin.source().map(str::to_owned)),
+        (
+            "in_playlist",
+            playing.playlist.as_ref().map(|(urn, _)| urn.clone()),
+        ),
+        (
+            "playlist_position",
+            playing.playlist.as_ref().map(|(_, at)| at.to_string()),
+        ),
+        ("reposted_by", playing.origin.reposted_by()),
         ("policy", info.policy.clone()),
         ("monetization_model", info.monetization_model.clone()),
         (
@@ -272,6 +373,15 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
+    }
+}
+
+/// The website calls its 96 kbps stream low quality, and the better ones standard.
+fn quality(preset: Option<&str>) -> &'static str {
+    if preset == Some("aac_96k") {
+        "lq"
+    } else {
+        "sq"
     }
 }
 
@@ -341,6 +451,31 @@ fn random_uuid() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_named_as_the_website_names_them() {
+        assert_eq!(Origin::Feed.source(), Some("stream"));
+        assert_eq!(Origin::Feed.page(1), ("stream:main", None));
+        let popular = Origin::profile(2, Tab::Popular);
+        assert_eq!(popular.source(), Some("user-popular_tracks"));
+        assert_eq!(
+            popular.page(1),
+            ("users:popular-tracks", Some("soundcloud:users:2".into()))
+        );
+        assert_eq!(popular.reposted_by(), None);
+        assert_eq!(
+            Origin::profile(2, Tab::Reposts).reposted_by(),
+            Some("soundcloud:users:2".into())
+        );
+        assert_eq!(Origin::profile(2, Tab::All), Origin::Other);
+    }
+
+    #[test]
+    fn quality_follows_the_stream() {
+        assert_eq!(quality(Some("aac_96k")), "lq");
+        assert_eq!(quality(Some("aac_160k")), "sq");
+        assert_eq!(quality(None), "sq");
+    }
 
     #[test]
     fn times_are_written_as_the_website_writes_them() {
