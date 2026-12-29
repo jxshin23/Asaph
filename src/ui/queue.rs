@@ -175,7 +175,7 @@ impl Root {
                     return;
                 };
                 let art = next.artwork.clone();
-                now.added.insert(next.id.clone());
+                now.recommended.insert(next.id.clone());
                 now.original.push(next.clone());
                 now.queue.push(next);
                 now.index = now.queue.len() - 1;
@@ -268,6 +268,7 @@ impl Root {
                 _ => false,
             })
             .map(|view| (view.id, view.tab));
+        let place = Some(self.place_for(source));
         let liker = match source {
             Some(List::Likes) => self.user_view.as_ref().map(|view| view.id),
             Some(List::People) => self
@@ -301,10 +302,13 @@ impl Root {
             queue_id: request,
             waiting: false,
             history_pending: false,
+            refreshed: false,
             source,
-            added: HashSet::new(),
+            added: HashMap::new(),
+            recommended: HashSet::new(),
             picked: 0,
             from_tab,
+            place,
             tab,
             more,
             autoplay: false,
@@ -314,6 +318,70 @@ impl Root {
             now.picked = now.request;
         }
         self.top_up_queue(cx);
+    }
+
+    /// Where a song clicked now, in `source`, is being played from. Every page has an answer,
+    /// so that no play is reported without a label.
+    pub(super) fn place_for(&self, source: Option<List>) -> crate::plays::Origin {
+        use crate::plays::Origin;
+        // Someone's likes: this account's own are reported as the library's Likes page is.
+        let likes_of = |user: u64| {
+            if self.library.user_id == Some(user) {
+                Origin::Likes
+            } else {
+                Origin::profile(user, api::Tab::Likes)
+            }
+        };
+        let playlist = |key: u64| {
+            self.playlist_urns
+                .borrow()
+                .get(&key)
+                .and_then(|urn| {
+                    urn.strip_prefix("soundcloud:playlists:")?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .map_or(Origin::Mix, Origin::PlaylistPage)
+        };
+        match (source, self.page) {
+            (Some(List::Feed), _) => Origin::Feed,
+            (source, _) if Self::likes_source(source) => Origin::Likes,
+            // The likes in a profile's sidebar.
+            (Some(List::Likes), _) => self
+                .user_view
+                .as_ref()
+                .map_or(Origin::Track, |view| likes_of(view.id)),
+            (Some(List::History), _) => Origin::History,
+            // The page the Likes button in the top bar opens.
+            (_, Page::People(People::Likes, user)) => likes_of(user),
+            // A playlist or mix started from a home row.
+            (Some(List::Set(key)), Page::Home) => {
+                let urns = self.playlist_urns.borrow();
+                urns.get(&key)
+                    .and_then(|urn| {
+                        self.library
+                            .shelves
+                            .iter()
+                            .find(|shelf| shelf.items.iter().any(|item| &item.id == urn))
+                    })
+                    .map_or(Origin::Track, |shelf| Origin::home(&shelf.id))
+            }
+            (_, Page::Feed) => Origin::Feed,
+            (_, Page::Search) => match self.search_view.as_ref().map(|view| view.scope) {
+                Some(Scope::Tracks) => Origin::SearchTracks,
+                _ => Origin::Search,
+            },
+            (_, Page::Library(Lib::Likes)) => Origin::Likes,
+            (_, Page::Library(Lib::History)) => Origin::History,
+            (_, Page::Library(Lib::Albums)) => Origin::Albums,
+            (_, Page::Library(_)) => Origin::Playlists,
+            (Some(List::Related), Page::Track(id)) => Origin::Related(id),
+            (Some(List::Set(key)), Page::Playlist(_)) => playlist(key),
+            (_, Page::Playlist(key)) => playlist(key),
+            (_, Page::User(user)) => Origin::profile(user, api::Tab::All),
+            // The song's own page, and songs opened from messages and notifications.
+            _ => Origin::Track,
+        }
     }
 
     pub(super) fn shuffle_list(&mut self, list: List, cx: &mut Context<Self>) {
@@ -334,13 +402,20 @@ impl Root {
     }
 
     pub(super) fn play_shelf(&mut self, shelf: usize, index: usize, cx: &mut Context<Self>) {
-        if let Some(items) = self
+        let Some((id, items)) = self
             .library
             .shelves
             .get(shelf)
-            .map(|shelf| shelf.items.clone())
-        {
-            self.play(&items, index, cx);
+            .map(|shelf| (shelf.id.clone(), shelf.items.clone()))
+        else {
+            return;
+        };
+        if items.get(index).is_none_or(|item| item.track_id.is_none()) {
+            return;
+        }
+        self.play(&items, index, cx);
+        if let Some(now) = self.now.as_mut() {
+            now.place = Some(crate::plays::Origin::home(&id));
         }
     }
 
@@ -602,7 +677,13 @@ impl Root {
 
     pub(super) fn finished(&mut self, cx: &mut Context<Self>) {
         match self.repeat {
-            Repeat::One => self.audio.seek(0),
+            Repeat::One => {
+                // Each loop goes into the listening history again, as it does on the website.
+                if let Some(now) = self.now.as_mut() {
+                    now.history_pending = true;
+                }
+                self.audio.seek(0);
+            }
             Repeat::All => self.advance(true, cx),
             Repeat::Off => self.advance(false, cx),
         }
@@ -695,6 +776,14 @@ impl Root {
                     {
                         this.note_played(item, cx);
                     }
+                    // Sound is coming through, so a later failure may ask for new links again.
+                    if let Some(now) = this.now.as_mut()
+                        && status.playing
+                        && !status.buffering
+                        && status.position_ms > this.status.position_ms
+                    {
+                        now.refreshed = false;
+                    }
                     let moved_only = Status {
                         position_ms: this.status.position_ms,
                         ..status
@@ -710,7 +799,13 @@ impl Root {
                     this.status_at = std::time::Instant::now();
                     let finished = status.ended && !this.status.ended;
                     let failed = status.failed && !this.status.failed;
+                    let was_paused =
+                        this.status.loaded && !this.status.playing && !this.status.ended;
                     this.status = status;
+                    if failed && this.refresh_stream(status.position_ms, was_paused, cx) {
+                        cx.notify();
+                        return;
+                    }
                     if let Some(now) = this.now.as_mut()
                         && failed
                     {
@@ -730,6 +825,63 @@ impl Root {
         .detach();
     }
 
+    /// SoundCloud's media links stop working a while after they are handed out, so a repeat, a
+    /// seek or a long song can run into dead ones. Asks for new links and carries on from
+    /// `at_ms`. Returns false when that has already been tried, and the failure stands.
+    fn refresh_stream(&mut self, at_ms: u64, paused: bool, cx: &mut Context<Self>) -> bool {
+        if self.audio.web() {
+            return false;
+        }
+        let Some(now) = self
+            .now
+            .as_mut()
+            .filter(|now| !now.refreshed && !now.loading)
+        else {
+            return false;
+        };
+        let Some(track_id) = now.queue.get(now.index).and_then(|item| item.track_id) else {
+            return false;
+        };
+        now.refreshed = true;
+        now.loading = true;
+        let request = now.request;
+        self.prefetched.remove(&track_id);
+        log!("track {track_id}: stream failed at {at_ms} ms, asking for new links");
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let stream = cx
+                .background_executor()
+                .spawn(async move { session.stream(track_id) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
+                    return;
+                };
+                now.loading = false;
+                match stream {
+                    Ok(hls) => {
+                        this.audio.load(Arc::new(hls), at_ms, Vec::new());
+                        if paused {
+                            this.audio.pause();
+                        }
+                    }
+                    Err(error) => {
+                        log!("track {track_id}: FAILED, no new stream: {error:?}");
+                        now.failed = true;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        true
+    }
+
     fn report_play(&mut self, status: Status) {
         // Protected tracks play in SoundCloud's own web player, which reports for itself.
         if self.audio.web() {
@@ -747,17 +899,23 @@ impl Root {
         let Some(track) = item.track_id else {
             return;
         };
-        let origin = now.origin(&item.id);
-        let playlist = match (now.source, origin) {
-            (Some(List::Set(key)), crate::plays::Origin::Profile { .. }) => self
+        let origin = now.origin(&item.id).with_repost(item.reposted);
+        // A song queued by hand or by autoplay is not part of the playlist being played.
+        let queued = now.added.contains_key(&item.id) || now.recommended.contains(&item.id);
+        let playlist_urn = match (now.source, origin) {
+            _ if queued => None,
+            (_, crate::plays::Origin::PlaylistPage(id)) => {
+                Some(format!("soundcloud:playlists:{id}"))
+            }
+            (Some(List::Set(key)), _) => self
                 .playlist_urns
                 .borrow()
                 .get(&key)
                 .filter(|urn| urn.starts_with("soundcloud:playlists:"))
-                .cloned()
-                .zip(now.original.iter().position(|other| other.id == item.id)),
+                .cloned(),
             _ => None,
         };
+        let playlist = playlist_urn.zip(now.original.iter().position(|other| other.id == item.id));
         let playing = crate::plays::Playing {
             request: now.request,
             track,
@@ -774,18 +932,20 @@ impl Root {
 }
 
 impl NowPlaying {
-    /// Where a play report says this song came from. Only places whose names have been seen
-    /// on the website are told apart; anything else is `Other` rather than a guess.
+    /// Where a play report says this song came from.
     fn origin(&self, id: &str) -> crate::plays::Origin {
         use crate::plays::Origin;
-        if self.added.contains(id) {
-            return Origin::Other;
+        if self.recommended.contains(id) {
+            return Origin::Recommended;
+        }
+        if let Some(&place) = self.added.get(id) {
+            return place;
         }
         match (self.source, self.from_tab) {
             (Some(List::Feed), _) => Origin::Feed,
             (source, _) if Root::likes_source(source) => Origin::Likes,
             (Some(List::Profile | List::Set(_)), Some((user, tab))) => Origin::profile(user, tab),
-            _ => Origin::Other,
+            _ => self.place.unwrap_or(Origin::Track),
         }
     }
     fn begin_track(&mut self) {
@@ -793,6 +953,7 @@ impl NowPlaying {
         self.autoplay = false;
         self.waiting = false;
         self.history_pending = true;
+        self.refreshed = false;
         if let Some(more) = &mut self.more {
             more.resume = false;
         }
@@ -843,9 +1004,11 @@ mod tests {
             source: Some(List::MyLikes),
             ..Default::default()
         };
-        now.added.insert("added".into());
+        now.added.insert("added".into(), Origin::Search);
+        now.recommended.insert("autoplayed".into());
         assert_eq!(now.origin("liked"), Origin::Likes);
-        assert_eq!(now.origin("added"), Origin::Other);
+        assert_eq!(now.origin("added"), Origin::Search);
+        assert_eq!(now.origin("autoplayed"), Origin::Recommended);
         now.source = Some(List::Feed);
         assert_eq!(now.origin("post"), Origin::Feed);
         now.source = Some(List::Profile);
@@ -854,6 +1017,11 @@ mod tests {
         now.source = Some(List::Set(9));
         now.from_tab = Some((5, api::Tab::Albums));
         assert_eq!(now.origin("track"), Origin::profile(5, api::Tab::Albums));
+        now.source = Some(List::Search);
+        now.from_tab = None;
+        now.place = Some(Origin::Search);
+        assert_eq!(now.origin("result"), Origin::Search);
+        assert_eq!(now.origin("added"), Origin::Search);
     }
     #[test]
     fn history_needs_playback_and_only_fires_once() {

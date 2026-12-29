@@ -29,8 +29,15 @@ impl Session {
         let items: Vec<Item> = page
             .collection
             .into_iter()
-            .filter_map(|entry| entry.track.or(entry.playlist).or(Some(entry.raw)))
-            .filter_map(item)
+            .filter_map(|entry| {
+                let reposted = entry
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| kind.ends_with("repost"));
+                let mut found = item(entry.track.or(entry.playlist).unwrap_or(entry.raw))?;
+                found.reposted = reposted;
+                Some(found)
+            })
             .collect();
         Ok((items, next))
     }

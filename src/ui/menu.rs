@@ -284,6 +284,7 @@ impl Root {
         if items.is_empty() {
             return;
         }
+        let place = self.place_for(None);
         match self.now.as_mut() {
             Some(now) if !now.queue.is_empty() => {
                 let mut at = (now.index + 1).min(now.queue.len());
@@ -310,7 +311,7 @@ impl Root {
                     now.queue.insert(at, item.clone());
                     at += 1;
                     if !now.original.iter().any(|queued| queued.id == item.id) {
-                        now.added.insert(item.id.clone());
+                        now.added.insert(item.id.clone(), place);
                         now.original.push(item);
                     }
                 }

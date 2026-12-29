@@ -2,8 +2,9 @@
 //! `play` when sound starts, `checkpoint` every 30 seconds, `pause` when it stops.
 //! Only audio that is really being heard is reported.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -18,7 +19,7 @@ const STALL: Duration = Duration::from_secs(1);
 const APPLICATION: u64 = 46941;
 const APP_VERSION: &str = "1797597402";
 
-/// Where a listen was started from, for the places whose website names have been seen.
+/// Where a listen was started from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Origin {
     Feed,
@@ -29,12 +30,36 @@ pub enum Origin {
         page: &'static str,
         source: &'static str,
     },
-    /// Anywhere else: reported without a `source`, as a play from the track's page.
-    Other,
+    /// The All tab of this person's profile, and whether they reposted the song.
+    ProfileMain {
+        user: u64,
+        repost: bool,
+    },
+    /// The search results under no filter.
+    Search,
+    /// The search results filtered to tracks.
+    SearchTracks,
+    /// The song's own page.
+    Track,
+    History,
+    /// A playlist started from the library's Playlists page.
+    Playlists,
+    /// An album started from the library's Albums page.
+    Albums,
+    /// The page of the playlist with this id.
+    PlaylistPage(u64),
+    /// The page of a mix or station SoundCloud made, which has no playlist number.
+    Mix,
+    /// Picked by autoplay after the queue ran out.
+    Recommended,
+    /// The related songs of the track with this id.
+    Related(u64),
+    /// A row of the home page, under SoundCloud's name for it.
+    Home(&'static str),
 }
 
 impl Origin {
-    /// A tab of `user`'s profile. The All tab has not been seen, so it is `Other`.
+    /// A tab of `user`'s profile.
     pub fn profile(user: u64, tab: Tab) -> Self {
         let (page, source) = match tab {
             Tab::Popular => ("users:popular-tracks", "user-popular_tracks"),
@@ -42,17 +67,67 @@ impl Origin {
             Tab::Albums => ("users:albums", "user-albums"),
             Tab::Playlists => ("users:playlists", "user-playlists"),
             Tab::Reposts => ("users:reposts", "user-reposts"),
-            Tab::All | Tab::Likes => return Origin::Other,
+            Tab::Likes => ("users:likes", "user-likes"),
+            Tab::All => {
+                return Origin::ProfileMain {
+                    user,
+                    repost: false,
+                };
+            }
         };
         Origin::Profile { user, page, source }
     }
 
-    fn source(self) -> Option<&'static str> {
+    /// A play from the home row with this id.
+    pub fn home(row: &str) -> Self {
+        match row {
+            // The app's own rows, of liked and of recently played songs.
+            "likes" => Origin::Likes,
+            "recent" => Origin::Home("recently-played"),
+            _ => {
+                let known = [
+                    "personalized-tracks",
+                    "your-moods",
+                    "your-playback",
+                    "liked-by",
+                ];
+                // Any other row goes by the name in the id SoundCloud gave it.
+                let name = known
+                    .into_iter()
+                    .find(|name| row.contains(name))
+                    .unwrap_or_else(|| {
+                        let name = row.strip_prefix("soundcloud:selections:").unwrap_or(row);
+                        keep(name.split(':').next().unwrap_or(name))
+                    });
+                Origin::Home(name)
+            }
+        }
+    }
+
+    /// The All tab mixes a person's own songs with their reposts, so that is told per song.
+    pub fn with_repost(self, repost: bool) -> Self {
         match self {
-            Origin::Feed => Some("stream"),
-            Origin::Likes => Some("user-track_likes"),
-            Origin::Profile { source, .. } => Some(source),
-            Origin::Other => None,
+            Origin::ProfileMain { user, .. } => Origin::ProfileMain { user, repost },
+            other => other,
+        }
+    }
+
+    fn source(self) -> &'static str {
+        match self {
+            Origin::Feed => "stream",
+            Origin::Likes => "user-track_likes",
+            Origin::Profile { source, .. } => source,
+            Origin::Search
+            | Origin::SearchTracks
+            | Origin::Track
+            | Origin::PlaylistPage(_)
+            | Origin::Mix => "single",
+            Origin::History => "history",
+            Origin::Playlists => "user-playlists",
+            Origin::Albums => "user-liked-albums",
+            Origin::Recommended | Origin::Related(_) => "recommender",
+            Origin::Home(row) => row,
+            Origin::ProfileMain { .. } => "tracks",
         }
     }
 
@@ -61,23 +136,53 @@ impl Origin {
         match self {
             Origin::Feed => ("stream:main", None),
             Origin::Profile { user, page, .. } => (page, Some(format!("soundcloud:users:{user}"))),
-            Origin::Likes | Origin::Other => {
+            Origin::Likes => ("collection:likes", None),
+            Origin::ProfileMain { user, .. } => {
+                ("users:main", Some(format!("soundcloud:users:{user}")))
+            }
+            Origin::Search => ("search:everything", None),
+            Origin::History => ("collection:history", None),
+            Origin::Playlists => ("collection:playlists", None),
+            Origin::Albums => ("collection:albums", None),
+            Origin::Home(_) => ("discovery:main", None),
+            Origin::Related(id) => ("tracks:related", Some(format!("soundcloud:tracks:{id}"))),
+            Origin::SearchTracks => ("search:tracks", None),
+            Origin::PlaylistPage(id) => {
+                ("playlists:main", Some(format!("soundcloud:playlists:{id}")))
+            }
+            Origin::Mix => ("playlists:main", None),
+            Origin::Track | Origin::Recommended => {
                 ("tracks:main", Some(format!("soundcloud:tracks:{track}")))
             }
         }
     }
 
-    /// Whose repost it was, when played from a profile's Reposts tab.
+    /// Whose repost it was, when played from a profile.
     fn reposted_by(self) -> Option<String> {
         match self {
             Origin::Profile {
                 user,
                 source: "user-reposts",
                 ..
-            } => Some(format!("soundcloud:users:{user}")),
+            }
+            | Origin::ProfileMain { user, repost: true } => {
+                Some(format!("soundcloud:users:{user}"))
+            }
             _ => None,
         }
     }
+}
+
+/// Row names arrive while the app runs; there are only a handful, so each is kept once for good.
+fn keep(name: &str) -> &'static str {
+    static NAMES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut names = NAMES.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(&known) = names.get(name) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(Box::<str>::from(name));
+    names.insert(kept);
+    kept
 }
 
 /// The track the player is on. `request` changes every time a track is started.
@@ -90,7 +195,7 @@ pub struct Playing {
     /// Where in the queue the track sits.
     pub position: usize,
     pub origin: Origin,
-    /// The playlist or album being played from a profile, and the track's place in it.
+    /// The playlist or album being played, and the track's place in it.
     pub playlist: Option<(String, usize)>,
     /// Clicked by the person, rather than reached because the queue moved on.
     pub picked: bool,
@@ -112,6 +217,18 @@ struct Listen {
     /// Between a `play` and its `pause`.
     active: bool,
     finished: bool,
+    /// Going round again under Repeat One.
+    looped: bool,
+}
+
+impl Listen {
+    fn trigger(&self) -> &'static str {
+        if self.looped {
+            "repeat"
+        } else {
+            self.playing.trigger()
+        }
+    }
 }
 
 struct Report {
@@ -171,6 +288,7 @@ impl Plays {
                 reported_at: now,
                 active: false,
                 finished: false,
+                looped: false,
             });
             return;
         }
@@ -190,13 +308,10 @@ impl Plays {
         listen.finished |= status.ended;
         if !listen.active {
             if audible && advanced {
-                let trigger = if listen.finished && repeating {
-                    // Nobody clicked for this one, or for the reports that follow it.
-                    listen.playing.picked = false;
-                    "repeat"
-                } else {
-                    listen.playing.trigger()
-                };
+                if listen.finished {
+                    listen.looped = repeating;
+                }
+                let trigger = listen.trigger();
                 listen.active = true;
                 listen.finished = false;
                 listen.reported_at = now;
@@ -218,22 +333,14 @@ impl Plays {
         };
         if let Some(reason) = stopped {
             listen.active = false;
-            send(
-                &self.reports,
-                listen,
-                "pause",
-                Some(reason),
-                listen.playing.trigger(),
-            );
+            // The website reports the end of a loop as "repeat", with no pause reason.
+            let looping = status.ended && !status.failed && repeating;
+            listen.looped |= looping;
+            let reason = (!looping).then_some(reason);
+            send(&self.reports, listen, "pause", reason, listen.trigger());
         } else if audible && now.duration_since(listen.reported_at) >= CHECKPOINT {
             listen.reported_at = now;
-            send(
-                &self.reports,
-                listen,
-                "checkpoint",
-                None,
-                listen.playing.trigger(),
-            );
+            send(&self.reports, listen, "checkpoint", None, listen.trigger());
         }
     }
 
@@ -242,7 +349,7 @@ impl Plays {
         if let Some(listen) = self.listen.take()
             && listen.active
         {
-            let trigger = listen.playing.trigger();
+            let trigger = listen.trigger();
             send(&self.reports, &listen, "pause", Some(reason), trigger);
         }
     }
@@ -319,7 +426,7 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
     let optional = [
         ("preset", info.preset.clone()),
         ("page_urn", page_urn),
-        ("source", playing.origin.source().map(str::to_owned)),
+        ("source", Some(playing.origin.source().to_owned())),
         (
             "in_playlist",
             playing.playlist.as_ref().map(|(urn, _)| urn.clone()),
@@ -355,9 +462,10 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
         {
             Ok(()) => {
                 log!(
-                    "track {track}: reported {} at {} ms",
+                    "track {track}: reported {} at {} ms, from {} (page {page_name})",
                     report.action,
-                    report.position_ms
+                    report.position_ms,
+                    playing.origin.source()
                 );
                 return;
             }
@@ -454,10 +562,11 @@ mod tests {
 
     #[test]
     fn places_are_named_as_the_website_names_them() {
-        assert_eq!(Origin::Feed.source(), Some("stream"));
+        assert_eq!(Origin::Feed.source(), "stream");
         assert_eq!(Origin::Feed.page(1), ("stream:main", None));
+        assert_eq!(Origin::Likes.page(1), ("collection:likes", None));
         let popular = Origin::profile(2, Tab::Popular);
-        assert_eq!(popular.source(), Some("user-popular_tracks"));
+        assert_eq!(popular.source(), "user-popular_tracks");
         assert_eq!(
             popular.page(1),
             ("users:popular-tracks", Some("soundcloud:users:2".into()))
@@ -467,7 +576,60 @@ mod tests {
             Origin::profile(2, Tab::Reposts).reposted_by(),
             Some("soundcloud:users:2".into())
         );
-        assert_eq!(Origin::profile(2, Tab::All), Origin::Other);
+        let all = Origin::profile(2, Tab::All);
+        assert_eq!(all.source(), "tracks");
+        assert_eq!(all.reposted_by(), None);
+        assert_eq!(
+            all.with_repost(true).reposted_by(),
+            Some("soundcloud:users:2".into())
+        );
+        assert_eq!(Origin::Feed.with_repost(true), Origin::Feed);
+        assert_eq!(
+            all.page(1),
+            ("users:main", Some("soundcloud:users:2".into()))
+        );
+        assert_eq!(Origin::Search.source(), "single");
+        assert_eq!(Origin::Search.page(1), ("search:everything", None));
+        assert_eq!(Origin::Track.source(), "single");
+        assert_eq!(
+            Origin::Track.page(1),
+            ("tracks:main", Some("soundcloud:tracks:1".into()))
+        );
+        assert_eq!(Origin::History.source(), "history");
+        assert_eq!(Origin::History.page(1), ("collection:history", None));
+        assert_eq!(Origin::Playlists.source(), "user-playlists");
+        assert_eq!(Origin::Playlists.page(1), ("collection:playlists", None));
+        assert_eq!(Origin::Albums.source(), "user-liked-albums");
+        assert_eq!(Origin::Albums.page(1), ("collection:albums", None));
+        assert_eq!(Origin::SearchTracks.page(1), ("search:tracks", None));
+        assert_eq!(Origin::PlaylistPage(3).source(), "single");
+        assert_eq!(
+            Origin::PlaylistPage(3).page(1),
+            ("playlists:main", Some("soundcloud:playlists:3".into()))
+        );
+        assert_eq!(Origin::Recommended.source(), "recommender");
+        assert_eq!(Origin::Related(4).source(), "recommender");
+        assert_eq!(
+            Origin::Related(4).page(1),
+            ("tracks:related", Some("soundcloud:tracks:4".into()))
+        );
+        let likes = Origin::profile(2, Tab::Likes);
+        assert_eq!(likes.source(), "user-likes");
+        assert_eq!(
+            likes.page(1),
+            ("users:likes", Some("soundcloud:users:2".into()))
+        );
+        let moods = Origin::home("soundcloud:selections:your-moods");
+        assert_eq!(moods, Origin::Home("your-moods"));
+        assert_eq!(Origin::Home("liked-by").page(1), ("discovery:main", None));
+        assert_eq!(Origin::home("likes"), Origin::Likes);
+        assert_eq!(Origin::home("recent"), Origin::Home("recently-played"));
+        assert_eq!(
+            Origin::home("soundcloud:selections:made-for:5").source(),
+            "made-for"
+        );
+        assert_eq!(Origin::Mix.source(), "single");
+        assert_eq!(Origin::Mix.page(1), ("playlists:main", None));
     }
 
     #[test]

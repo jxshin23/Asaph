@@ -269,6 +269,9 @@ struct Entry {
     raw: RawItem,
     track: Option<RawItem>,
     playlist: Option<RawItem>,
+    /// In a profile's stream: "track", "track-repost" and so on.
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
 }
 
 #[derive(Clone)]
