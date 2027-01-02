@@ -84,6 +84,7 @@ fn russian(text: &'static str) -> &'static str {
         }
         "Block" => "Заблокировать",
         "Unblock" => "Разблокировать",
+        "Report" => "Пожаловаться на",
         "Delete" => "Удалить",
         "Confirm delete" => "Точно удалить?",
         "Release date" => "Дата релиза",

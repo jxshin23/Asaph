@@ -427,14 +427,6 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
         ("preset", info.preset.clone()),
         ("page_urn", page_urn),
         ("source", Some(playing.origin.source().to_owned())),
-        (
-            "in_playlist",
-            playing.playlist.as_ref().map(|(urn, _)| urn.clone()),
-        ),
-        (
-            "playlist_position",
-            playing.playlist.as_ref().map(|(_, at)| at.to_string()),
-        ),
         ("reposted_by", playing.origin.reposted_by()),
         ("policy", info.policy.clone()),
         ("monetization_model", info.monetization_model.clone()),
@@ -455,7 +447,11 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
             payload[key] = value.into();
         }
     }
-    for attempt in 0..2 {
+    if let Some((urn, at)) = &playing.playlist {
+        add_playlist(&mut payload, urn, *at);
+    }
+    let mut retried = false;
+    loop {
         match report
             .session
             .send_play_event(&payload, &iso_time(since_epoch()))
@@ -474,14 +470,37 @@ fn deliver(report: &Report, visit: &str, queue: &str, known: &mut Option<(u64, P
                     "track {track}: reporting {} failed: {error:?}",
                     report.action
                 );
+                // A refused playlist play is sent again in the shape the likes use,
+                // so that the listen still counts.
+                if matches!(error, ApiError::Status(400)) && drop_playlist(&mut payload) {
+                    log!("track {track}: trying again without the playlist fields");
+                    continue;
+                }
                 let transient = matches!(error, ApiError::Network | ApiError::Status(500..));
-                if attempt > 0 || !transient {
+                if retried || !transient {
                     return;
                 }
+                retried = true;
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
     }
+}
+
+/// Names the playlist in a report. The website sends the place as a number, and text is refused.
+fn add_playlist(payload: &mut serde_json::Value, urn: &str, at: usize) {
+    payload["in_playlist"] = urn.into();
+    payload["playlist_position"] = at.into();
+}
+
+/// Takes the playlist out of a report. False if it had none.
+fn drop_playlist(payload: &mut serde_json::Value) -> bool {
+    let Some(fields) = payload.as_object_mut() else {
+        return false;
+    };
+    let had = fields.remove("in_playlist").is_some();
+    fields.remove("playlist_position");
+    had
 }
 
 /// The website calls its 96 kbps stream low quality, and the better ones standard.
@@ -630,6 +649,17 @@ mod tests {
         );
         assert_eq!(Origin::Mix.source(), "single");
         assert_eq!(Origin::Mix.page(1), ("playlists:main", None));
+    }
+
+    #[test]
+    fn a_playlist_is_named_with_a_number_and_dropped_only_once() {
+        let mut payload = serde_json::json!({ "track": "soundcloud:tracks:1" });
+        add_playlist(&mut payload, "soundcloud:playlists:2", 3);
+        assert_eq!(payload["in_playlist"], "soundcloud:playlists:2");
+        assert_eq!(payload["playlist_position"], serde_json::json!(3));
+        assert!(drop_playlist(&mut payload));
+        assert_eq!(payload, serde_json::json!({ "track": "soundcloud:tracks:1" }));
+        assert!(!drop_playlist(&mut payload));
     }
 
     #[test]

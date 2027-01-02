@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -10,15 +10,15 @@ use raw_window_handle::{
 };
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetMessageW, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, MB_OK, MSG, MessageBoxW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-    SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -39,6 +39,7 @@ type Scripts = Arc<Mutex<Vec<String>>>;
 pub struct Control {
     hwnd: Arc<AtomicIsize>,
     scripts: Scripts,
+    closing: Arc<AtomicBool>,
 }
 
 impl Control {
@@ -72,6 +73,8 @@ impl Control {
     }
 
     pub fn close(&self) {
+        // Noted first: a window that does not exist yet looks here once it does.
+        self.closing.store(true, Ordering::SeqCst);
         let hwnd = self.hwnd.load(Ordering::SeqCst);
         if hwnd != 0 {
             unsafe {
@@ -95,6 +98,8 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Set when the window is asked to close before its web view is ready.
+    static CLOSE_ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Parent(isize);
@@ -138,15 +143,17 @@ pub fn open(spec: Spec) -> (Control, Receiver<Event>) {
     let hwnd = Arc::new(AtomicIsize::new(0));
     let (events, receiver) = channel();
     let scripts = Scripts::default();
+    let closing = Arc::new(AtomicBool::new(false));
     let control = Control {
         hwnd: hwnd.clone(),
         scripts: scripts.clone(),
+        closing: closing.clone(),
     };
     let spawned = std::thread::Builder::new()
         .name("web-window".into())
         .spawn({
             let events = events.clone();
-            move || run(spec, hwnd, scripts, events)
+            move || run(spec, hwnd, scripts, events, closing)
         });
     if spawned.is_err() {
         let _ = events.send(Event::Closed);
@@ -154,11 +161,28 @@ pub fn open(spec: Spec) -> (Control, Receiver<Event>) {
     (control, receiver)
 }
 
-fn run(spec: Spec, shared: Arc<AtomicIsize>, scripts: Scripts, events: Sender<Event>) {
+fn run(
+    spec: Spec,
+    shared: Arc<AtomicIsize>,
+    scripts: Scripts,
+    events: Sender<Event>,
+    closing: Arc<AtomicBool>,
+) {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     if let Some(hwnd) = create(&spec) {
         shared.store(hwnd.0 as isize, Ordering::SeqCst);
-        attach(hwnd, spec, scripts, events.clone());
+        if closing.load(Ordering::SeqCst) {
+            // Closed before there was a window to send that to.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        } else {
+            attach(hwnd, spec, scripts, events.clone());
+            // A close that came while the web view was starting was only noted.
+            if closing.load(Ordering::SeqCst) || CLOSE_ASKED.get() {
+                close(hwnd);
+            }
+        }
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
             unsafe {
@@ -179,16 +203,21 @@ fn create(spec: &Spec) -> Option<HWND> {
     unsafe {
         let module = GetModuleHandleW(None).ok()?;
         let instance = HINSTANCE(module.0);
+        let brush = CreateSolidBrush(COLORREF(0x0012_1212));
         let class = WNDCLASSW {
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             lpszClassName: CLASS,
             hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: CreateSolidBrush(COLORREF(0x0012_1212)),
+            hbrBackground: brush,
             ..Default::default()
         };
-        RegisterClassW(&class);
+        // The class keeps the first brush. Later calls find the class already there, so
+        // their brush has no owner and is freed here.
+        if RegisterClassW(&class) == 0 {
+            let _ = DeleteObject(brush.into());
+        }
         let width = (spec.size.0 * spec.scale).round() as i32;
         let height = (spec.size.1 * spec.scale).round() as i32;
         let (x, y) = if spec.center.0 > 0. || spec.center.1 > 0. {
@@ -439,6 +468,16 @@ fn evaluate() {
 }
 
 fn close(hwnd: HWND) {
+    // With no state yet, the web view is still starting, and it does that by running this
+    // thread's messages. Destroying the window now would post the quit message to that inner
+    // loop, which swallows it and leaves this thread waiting forever.
+    if STATE.with(|state| state.try_borrow().is_ok_and(|state| state.is_none())) {
+        CLOSE_ASKED.set(true);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        return;
+    }
     let taken = STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
         Some(state.as_mut().and_then(|state| state.webview.take()))

@@ -449,6 +449,10 @@ pub struct Root {
     feed_scroll: scroll::Smooth,
     feed_more: FeedMore,
     detail_scroll: scroll::Smooth,
+    /// The likes page last left, and how far down it was scrolled.
+    likes_scroll: Option<(Page, gpui::Point<gpui::Pixels>)>,
+    /// Set by Back for one page change: the scroll position to put back.
+    restoring: Option<gpui::Point<gpui::Pixels>>,
     settings_scroll: scroll::Smooth,
     settings_closed: HashSet<&'static str>,
     history: Vec<Page>,
@@ -739,6 +743,8 @@ impl Root {
             lazy: Default::default(),
             feed_scroll: scroll::Smooth::default(),
             detail_scroll: scroll::Smooth::default(),
+            likes_scroll: None,
+            restoring: None,
             settings_scroll: scroll::Smooth::default(),
             settings_closed: HashSet::new(),
             history: Vec::new(),
@@ -2740,7 +2746,7 @@ impl Root {
             .collect()
     }
 
-    fn note_played(&mut self, item: Item, cx: &mut Context<Self>) {
+    fn note_played(&mut self, item: Item, playlist: Option<String>, cx: &mut Context<Self>) {
         let Some(track) = item.track_id else {
             return;
         };
@@ -2749,7 +2755,14 @@ impl Root {
         }
         let session = self.session.clone();
         cx.background_spawn(async move {
-            let _ = session.add_play(track);
+            match session.add_play(track, playlist.as_deref()) {
+                Ok(()) => {
+                    if let Some(playlist) = playlist {
+                        log!("track {track}: saved to history with {playlist}");
+                    }
+                }
+                Err(error) => log!("track {track}: not saved to history: {error:?}"),
+            }
         })
         .detach();
         let place = |list: &mut Vec<Item>, cap: usize| {
@@ -4085,9 +4098,17 @@ impl Root {
                 if this.bg_gen != generation {
                     return;
                 }
-                this.bg_image = bytes.map(|bytes| {
-                    Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
-                });
+                let next = bytes
+                    .map(|bytes| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes)));
+                // gpui keeps every decoded picture until it is told to let go.
+                if let Some(old) = std::mem::replace(&mut this.bg_image, next)
+                    && this
+                        .bg_image
+                        .as_ref()
+                        .is_none_or(|new| new.id() != old.id())
+                {
+                    old.remove_asset(cx);
+                }
                 cx.notify();
             })
             .ok();

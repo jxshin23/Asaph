@@ -774,7 +774,8 @@ impl Root {
                         && now.confirm_playback(this.status, status)
                         && let Some(item) = now.queue.get(now.index).cloned()
                     {
-                        this.note_played(item, cx);
+                        let playlist = this.playing_playlist(&item.id);
+                        this.note_played(item, playlist, cx);
                     }
                     // Sound is coming through, so a later failure may ask for new links again.
                     if let Some(now) = this.now.as_mut()
@@ -882,6 +883,27 @@ impl Root {
         true
     }
 
+    /// The playlist or album that the queued song `id` is being played from.
+    pub(super) fn playing_playlist(&self, id: &str) -> Option<String> {
+        let now = self.now.as_ref()?;
+        // A song queued by hand or by autoplay is not part of the playlist being played.
+        if now.added.contains_key(id) || now.recommended.contains(id) {
+            return None;
+        }
+        match (now.source, now.origin(id)) {
+            (_, crate::plays::Origin::PlaylistPage(playlist)) => {
+                Some(format!("soundcloud:playlists:{playlist}"))
+            }
+            (Some(List::Set(key)), _) => self
+                .playlist_urns
+                .borrow()
+                .get(&key)
+                .filter(|urn| urn.starts_with("soundcloud:playlists:"))
+                .cloned(),
+            _ => None,
+        }
+    }
+
     fn report_play(&mut self, status: Status) {
         // Protected tracks play in SoundCloud's own web player, which reports for itself.
         if self.audio.web() {
@@ -900,22 +922,9 @@ impl Root {
             return;
         };
         let origin = now.origin(&item.id).with_repost(item.reposted);
-        // A song queued by hand or by autoplay is not part of the playlist being played.
-        let queued = now.added.contains_key(&item.id) || now.recommended.contains(&item.id);
-        let playlist_urn = match (now.source, origin) {
-            _ if queued => None,
-            (_, crate::plays::Origin::PlaylistPage(id)) => {
-                Some(format!("soundcloud:playlists:{id}"))
-            }
-            (Some(List::Set(key)), _) => self
-                .playlist_urns
-                .borrow()
-                .get(&key)
-                .filter(|urn| urn.starts_with("soundcloud:playlists:"))
-                .cloned(),
-            _ => None,
-        };
-        let playlist = playlist_urn.zip(now.original.iter().position(|other| other.id == item.id));
+        let playlist = self
+            .playing_playlist(&item.id)
+            .zip(now.original.iter().position(|other| other.id == item.id));
         let playing = crate::plays::Playing {
             request: now.request,
             track,

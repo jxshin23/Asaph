@@ -32,6 +32,7 @@ pub fn text(key: &str) -> Option<&'static str> {
         "Only you and people you share a secret link with can listen." => "Só você e as pessoas com quem compartilhar um link secreto podem ouvir.",
         "Block" => "Bloquear",
         "Unblock" => "Desbloquear",
+        "Report" => "Denunciar",
         "Delete" => "Excluir",
         "Confirm delete" => "Confirmar exclusão",
         "Release date" => "Data de lançamento",

@@ -133,7 +133,7 @@ pub(super) fn toggle(
         .h(px(KNOB + 4.))
         .rounded_full()
         .cursor_pointer()
-        .bg(theme::mix(theme::glass_hover(), theme::fg_3(), value))
+        .bg(theme::mix(theme::glass_hover(), theme::dim_3(), value))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             change(&mut this.settings, !on);
             this.save_settings(cx);
@@ -420,7 +420,7 @@ fn link(
     let color = if accent {
         theme::mix(theme::accent(), theme::fg(), hover * 0.25)
     } else {
-        theme::fade(theme::fg_3(), 0.6 + 0.4 * hover)
+        theme::fade(theme::dim_3(), 0.6 + 0.4 * hover)
     };
     root.fades
         .pressable(div().id(id), id)

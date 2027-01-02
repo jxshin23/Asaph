@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::input::TextInput;
-use super::{Root, artwork, glass};
+use super::{Page, Root, artwork, glass};
 use crate::api::{self, Profile, ProfileEdit};
 use crate::theme;
 use crate::thumb;
@@ -74,6 +74,8 @@ pub struct State {
     upload: Option<Upload>,
     note: Option<&'static str>,
     cropper: Option<Cropper>,
+    /// The open "..." menu: whose profile, and where it was clicked.
+    more: Option<(u64, gpui::Point<gpui::Pixels>)>,
 }
 
 pub struct Cropper {
@@ -768,6 +770,152 @@ pub fn header(
         .into_any_element()
 }
 
+const REPORT_URL: &str = "https://help.soundcloud.com/hc/en-us/articles/115003451307";
+
+/// The buttons under someone else's name: Station, Follow, Share, Message and "...".
+pub fn social(profile: &Profile, root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let id = profile.id;
+    let permalink = profile.permalink.clone();
+    let stamp = root.copied_stamp(PROFILE_COPY);
+    let pill = |key, icon, label, stamp| {
+        action_pill(key, icon, label, stamp, root)
+            .h(px(32.))
+            .rounded(px(8.))
+    };
+    let station = pill("profile-station", "icons/station.svg", "Station", None).on_click(
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let page = this.playlist_page(&format!(
+                "soundcloud:system-playlists:artist-stations:{id}"
+            ));
+            this.open(page, cx);
+        }),
+    );
+    let follow =
+        super::side::follow_button("profile-follow".into(), id, "Follow", root, cx)
+            .into_any_element();
+    let share = valid_permalink(&permalink).then(|| {
+        pill("profile-copy", "icons/link.svg", "Share", stamp).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| this.copy_profile(permalink.clone(), cx),
+        ))
+    });
+    let message = root.library.user_id.is_some().then(|| {
+        pill("profile-message", "icons/mail.svg", "", None)
+            .px(px(10.))
+            .gap_0()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open(Page::Messages(id), cx)
+            }))
+    });
+    let more = pill("profile-more", "icons/more.svg", "", None)
+        .px(px(10.))
+        .gap_0()
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if this.library.user_id.is_some() {
+                this.load_blocked(cx);
+            }
+            this.profile.more = Some((id, event.position()));
+            cx.notify();
+        }));
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .pt(px(4.))
+        .child(station)
+        .child(follow)
+        .children(share)
+        .children(message)
+        .child(more)
+        .into_any_element()
+}
+
+fn more_item(id: &'static str, text: String, root: &Root) -> gpui::Stateful<gpui::Div> {
+    let hover = root.fades.value(id);
+    div()
+        .id(id)
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::fg())
+        .bg(theme::mix(theme::clear(), theme::glass_hover(), hover))
+        .on_hover(root.fades.hover(id))
+        .child(text)
+}
+
+fn more_menu(
+    user: u64,
+    at: gpui::Point<gpui::Pixels>,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let name = root
+        .user_view
+        .as_ref()
+        .and_then(|view| view.profile.as_ref())
+        .map(|profile| profile.name.clone())
+        .unwrap_or_default();
+    let blocked = root
+        .chat
+        .blocked
+        .as_ref()
+        .is_some_and(|set| set.contains(&user));
+    let block = root.library.user_id.is_some().then(|| {
+        let verb = crate::i18n::tr(if blocked { "Unblock" } else { "Block" });
+        more_item("profile-block", format!("{verb} {name}"), root).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.profile.more = None;
+                this.toggle_block(user, window, cx);
+            },
+        ))
+    });
+    let report = more_item(
+        "profile-report",
+        format!("{} {name}", crate::i18n::tr("Report")),
+        root,
+    )
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.profile.more = None;
+        cx.open_url(REPORT_URL);
+        cx.notify();
+    }));
+    div()
+        .id("profile-more-menu")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.profile.more = None;
+                cx.notify();
+            }),
+        )
+        .child(
+            gpui::anchored().position(at).snap_to_window().child(
+                div()
+                    .mt(px(16.))
+                    .min_w(px(200.))
+                    .p(px(6.))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .relative()
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(glass(12., 0.))
+                    .children(block)
+                    .child(report),
+            ),
+        )
+        .into_any_element()
+}
+
 pub fn actions(profile: &Profile, root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let own = root.library.user_id == Some(profile.id);
     let permalink = profile.permalink.clone();
@@ -784,7 +932,8 @@ pub fn actions(profile: &Profile, root: &Root, cx: &mut Context<Root>) -> AnyEle
                 .text_color(theme::fg_3())
                 .child(crate::i18n::tr(note))
         }))
-        .when(valid_permalink(&permalink), |el| {
+        // Other people's Share button sits in the header, see `social`.
+        .when(own && valid_permalink(&permalink), |el| {
             el.child(
                 action_pill("profile-copy", "icons/link.svg", "Share", stamp, root).on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -884,6 +1033,11 @@ pub fn overlays(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     }
     if let Some(cropper) = root.profile.cropper.as_ref() {
         return Some(cropper_panel(cropper, root, cx));
+    }
+    if let Some((user, at)) = root.profile.more
+        && root.page == Page::User(user)
+    {
+        return Some(more_menu(user, at, root, cx));
     }
     let (_, image) = root.profile.viewer.as_ref()?;
     let amount = root.fades.value_or("profile-viewer", 1.).clamp(0., 1.);

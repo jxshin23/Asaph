@@ -372,6 +372,8 @@ pub struct MiniPlayer {
     pub(super) skin: Arc<Skin>,
     hwnd: Option<isize>,
     pinned: bool,
+    /// Whether the window is left out of screen captures (streamer mode).
+    concealed: bool,
     shaded: bool,
     pressed: Option<Btn>,
     drag: Option<Drag>,
@@ -449,6 +451,7 @@ impl MiniPlayer {
             skin,
             hwnd,
             pinned,
+            concealed: false,
             shaded: false,
             pressed: None,
             drag: None,
@@ -530,6 +533,14 @@ impl MiniPlayer {
         let Some(root) = self.root.upgrade() else {
             return idle;
         };
+        // Streamer mode can be switched while this window is open. A refused change is retried.
+        let streamer = root.read(cx).settings.general.streamer_mode;
+        if streamer != self.concealed
+            && let Some(hwnd) = self.hwnd
+            && crate::native::protect(hwnd, streamer)
+        {
+            self.concealed = streamer;
+        }
         let moving = root.read(cx).status.playing && !self.shaded;
         if moving {
             self.animate();
@@ -1244,17 +1255,20 @@ impl Panel {
         mini: WeakEntity<MiniPlayer>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
-                    break;
+        // Only the playlist has something of its own to watch: the song changing.
+        if kind == Kind::Playlist {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
         Self {
             kind,
             root,
@@ -1270,10 +1284,9 @@ impl Panel {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        // Keep the playing track in view when the song changes.
-        if self.kind == Kind::Playlist
-            && let Some(root) = self.root.upgrade()
-        {
+        // Keep the playing track in view when the song changes. Other redraws come with the
+        // player's, which this panel is part of.
+        if let Some(root) = self.root.upgrade() {
             let index = root.read(cx).now.as_ref().map(|now| now.index);
             if index != self.followed {
                 self.followed = index;
@@ -1283,9 +1296,9 @@ impl Panel {
                 {
                     self.top = index.saturating_sub(rows / 2);
                 }
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
     fn scale(&self, cx: &App) -> f32 {
@@ -2092,6 +2105,7 @@ impl Root {
             mini.playlist_height as f32,
         );
         let k = scale as f32;
+        let streamer = self.settings.general.streamer_mode;
         let bounds = Bounds {
             origin: origin((mini.x, mini.y), scale, cx),
             size: size(px(WIDTH * k), px(HEIGHT * k)),
@@ -2114,7 +2128,13 @@ impl Root {
             if let Some(hwnd) = hwnd {
                 crate::native::set_topmost(hwnd, pinned);
             }
-            cx.new(|cx| MiniPlayer::new(root, skin, hwnd, pinned, scale, panels, window, cx))
+            // Hidden from captures before the first frame, not a tick later.
+            let concealed = streamer && hwnd.is_some_and(|hwnd| crate::native::protect(hwnd, true));
+            cx.new(|cx| {
+                let mut mini = MiniPlayer::new(root, skin, hwnd, pinned, scale, panels, window, cx);
+                mini.concealed = concealed;
+                mini
+            })
         });
         // In this GPUI the window opens asynchronously, so the handle arrives as a task.
         cx.spawn(async move |this, cx| {

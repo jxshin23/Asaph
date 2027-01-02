@@ -58,14 +58,19 @@ impl Session {
         if let Some(guard) = crate::token::load_cookie() {
             request = request.header("x-datadome-clientid", guard);
         }
-        let status = request
-            .send(body.to_string())
-            .map_err(http::error)?
-            .status()
-            .as_u16();
+        let mut response = request.send(body.to_string()).map_err(http::error)?;
+        let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())
         } else {
+            // The answer usually says what was wrong. The token is kept out of the log.
+            let answer = response.body_mut().read_to_string().unwrap_or_default();
+            let answer: String = answer
+                .replace(self.access()?.as_str(), "<token>")
+                .chars()
+                .take(400)
+                .collect();
+            log!("play report refused with {status}: {answer}");
             Err(ApiError::Status(status))
         }
     }

@@ -460,7 +460,7 @@ fn paint_graph(
         ));
     }
 
-    let color = theme::mix(theme::fg_3(), accent, lit);
+    let color = theme::mix(theme::dim_3(), accent, lit);
     let steps = 120;
     let points: Vec<(f32, f32)> = (0..=steps)
         .map(|i| {

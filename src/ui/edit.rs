@@ -1463,7 +1463,7 @@ fn snippet(
                         ),
                         gpui::size(px((step - 1.).max(1.)), px(tall)),
                     ),
-                    if inside { theme::fg() } else { theme::fg_3() },
+                    if inside { theme::fg() } else { theme::dim_3() },
                 ));
             }
         },

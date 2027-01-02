@@ -211,11 +211,23 @@ pub fn fg() -> Rgba {
     pick(rgba(0xffffffeb), rgba(0x000000e0))
 }
 
+/// Secondary text. The same as the main color, so it reads over a background picture.
 pub fn fg_2() -> Rgba {
+    fg()
+}
+
+/// The gray, for things where being dimmer means something: off, unplayed, empty.
+pub fn dim_2() -> Rgba {
     pick(rgba(0xebebf599), rgba(0x3c3c4399))
 }
 
+/// Secondary text. The same as the main color, so it reads over a background picture.
 pub fn fg_3() -> Rgba {
+    fg()
+}
+
+/// The gray, for things where being dimmer means something: off, unplayed, empty.
+pub fn dim_3() -> Rgba {
     pick(rgba(0xebebf55c), rgba(0x3c3c4366))
 }
 

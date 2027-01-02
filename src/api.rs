@@ -2121,13 +2121,22 @@ impl Session {
         ))
     }
 
-    pub fn add_play(&self, track_id: u64) -> Result<(), ApiError> {
-        self.authed(|token| self.add_play_with(token, track_id))
+    /// Saves a play to the listening history, and the playlist it came from if there is one.
+    pub fn add_play(&self, track_id: u64, playlist: Option<&str>) -> Result<(), ApiError> {
+        self.authed(|token| self.add_play_with(token, track_id, playlist))
     }
 
-    fn add_play_with(&self, token: &str, track_id: u64) -> Result<(), ApiError> {
+    fn add_play_with(
+        &self,
+        token: &str,
+        track_id: u64,
+        playlist: Option<&str>,
+    ) -> Result<(), ApiError> {
         let client_id = self.client_id(None)?;
-        let body = serde_json::json!({ "track_urn": format!("soundcloud:tracks:{track_id}") });
+        let mut body = serde_json::json!({ "track_urn": format!("soundcloud:tracks:{track_id}") });
+        if let Some(urn) = playlist {
+            body["context_urn"] = urn.into();
+        }
         let response = self
             .protected(
                 http::agent().post(format!(

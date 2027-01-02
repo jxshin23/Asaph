@@ -43,7 +43,7 @@ pub struct Chat {
     list_scroll: super::scroll::Smooth,
     requested: Rc<Cell<bool>>,
     links: std::collections::HashMap<String, Link>,
-    blocked: Option<std::collections::HashSet<u64>>,
+    pub(super) blocked: Option<std::collections::HashSet<u64>>,
     confirm: Option<u64>,
 }
 
@@ -306,7 +306,7 @@ impl Root {
         .detach();
     }
 
-    fn load_blocked(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_blocked(&mut self, cx: &mut Context<Self>) {
         if self.chat.blocked.is_some() {
             return;
         }
@@ -332,7 +332,7 @@ impl Root {
         .detach();
     }
 
-    fn toggle_block(&mut self, other: u64, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_block(&mut self, other: u64, window: &Window, cx: &mut Context<Self>) {
         let on = !self
             .chat
             .blocked
@@ -1026,6 +1026,14 @@ fn action_pill(
         .child(crate::i18n::tr(label))
 }
 
+/// The profile last opened, if it is this person's.
+fn viewed(root: &Root, other: u64) -> Option<&crate::api::Profile> {
+    root.user_view
+        .as_ref()
+        .and_then(|view| view.profile.as_ref())
+        .filter(|profile| profile.id == other)
+}
+
 fn header(other: u64, name: String, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     const FACE: f32 = 40.;
     let avatar = root
@@ -1033,7 +1041,8 @@ fn header(other: u64, name: String, root: &Root, cx: &mut Context<Root>) -> impl
         .list
         .as_ref()
         .and_then(|list| list.iter().find(|entry| entry.other == other))
-        .and_then(|entry| entry.avatar.clone());
+        .and_then(|entry| entry.avatar.clone())
+        .or_else(|| viewed(root, other).and_then(|profile| profile.avatar.clone()));
     let blocked = root
         .chat
         .blocked
@@ -1155,6 +1164,7 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .as_ref()
                 .and_then(|list| list.iter().find(|entry| entry.other == other))
                 .map(|entry| entry.name.clone())
+                .or_else(|| viewed(root, other).map(|profile| profile.name.clone()))
                 .unwrap_or_default();
             let send_hover = root.fades.value("chat-send");
             let sending = root.chat.sending.contains(&other);

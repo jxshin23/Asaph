@@ -808,7 +808,7 @@ fn toggle(
         } else if on {
             theme::fg()
         } else {
-            theme::fg_3()
+            theme::dim_3()
         }))
 }
 

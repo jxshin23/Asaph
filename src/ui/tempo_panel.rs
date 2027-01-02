@@ -236,7 +236,7 @@ fn slider_row(
                         .w(px(2.))
                         .h(px(KNOB - 4.))
                         .rounded_full()
-                        .bg(theme::fg_3()),
+                        .bg(theme::dim_3()),
                 )
                 .child(
                     div()

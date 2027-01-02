@@ -19,13 +19,40 @@ impl Root {
 
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.history.pop() {
+            self.restoring = self
+                .likes_scroll
+                .filter(|(left, _)| *left == page && self.still_loaded(page))
+                .map(|(_, at)| at);
             self.show(page, cx);
+        }
+    }
+
+    /// Whether this likes page still holds the list that was scrolled.
+    fn still_loaded(&self, page: Page) -> bool {
+        match page {
+            Page::Library(Lib::Likes) => self
+                .likes_view
+                .as_ref()
+                .is_some_and(|view| !view.failed && !view.items.is_empty()),
+            Page::People(People::Likes, id) => self.people_view.as_ref().is_some_and(|view| {
+                view.kind == People::Likes && view.id == id && !view.items.is_empty()
+            }),
+            _ => false,
         }
     }
 
     pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         // Any page change, a repeated search included, reveals the page under the lyrics.
         self.lyrics_open = false;
+        let restore = self.restoring.take();
+        if self.page != page
+            && matches!(
+                self.page,
+                Page::Library(Lib::Likes) | Page::People(People::Likes, _)
+            )
+        {
+            self.likes_scroll = Some((self.page, self.detail_scroll.handle.offset()));
+        }
         let sibling = match (self.page, page) {
             (Page::Library(_), Page::Library(_)) => true,
             (Page::People(from, a), Page::People(to, b)) => {
@@ -91,18 +118,23 @@ impl Root {
                     .likes_view
                     .as_ref()
                     .is_none_or(|view| view.failed || view.known != self.library.liked.len());
-                if stale {
+                // Reloading keeps only the first page, which would lose the place.
+                if stale && restore.is_none() {
                     self.load_likes(false, cx);
                 }
             }
             _ => {}
         }
-        if self
-            .fetched
-            .get(&page)
-            .is_none_or(|at| at.elapsed() > STALE)
+        if restore.is_none()
+            && self
+                .fetched
+                .get(&page)
+                .is_none_or(|at| at.elapsed() > STALE)
         {
             self.reload(page, cx);
+        }
+        if let Some(at) = restore {
+            self.detail_scroll.handle.set_offset(at);
         }
         cx.notify();
     }

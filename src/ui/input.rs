@@ -559,7 +559,7 @@ impl Element for TextElement {
         let cursor = input.cursor();
         let style = window.text_style();
         let (text, color) = if content.is_empty() {
-            (input.placeholder.clone(), theme::fg_3().into())
+            (input.placeholder.clone(), theme::dim_2().into())
         } else {
             (content, style.color)
         };

@@ -42,7 +42,14 @@ impl Session {
             path.push_str("&offset=");
             path.push_str(offset);
         }
-        let value: serde_json::Value = self.get(&path).ok()?;
+        let value: serde_json::Value = match self.get(&path) {
+            Ok(value) => value,
+            // Nobody has written yet: an empty chat, not a failed load.
+            Err(super::ApiError::Status(404)) if offset.is_none() => {
+                return Some((Vec::new(), None));
+            }
+            Err(_) => return None,
+        };
         let me_urn = format!("soundcloud:users:{me}");
         let mut list: Vec<Message> = value["collection"]
             .as_array()?

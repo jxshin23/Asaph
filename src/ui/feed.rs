@@ -356,6 +356,15 @@ pub fn card(
             if theme::is_og() { 2. } else { 8. },
         ));
 
+    // On a profile, say when its owner reposted the entry rather than posted it.
+    let reposter = root
+        .user_view
+        .as_ref()
+        .filter(|view| {
+            matches!(list, List::Profile) && (track.reposted || view.tab == crate::api::Tab::Reposts)
+        })
+        .and_then(|view| view.profile.as_ref())
+        .map(|profile| (profile.id, profile.name.clone()));
     let set = root.set_detail(track);
     let set_index = set.as_ref().and_then(|(_, set)| {
         set.tracks
@@ -389,17 +398,44 @@ pub fn card(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(link_text(
-                    format!("artist-{id}"),
-                    track.subtitle.clone(),
-                    track.user_id.map(Page::User),
-                    13.,
-                    18.,
-                    theme::fg_2(),
-                    false,
-                    root,
-                    cx,
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .min_w_0()
+                        .child(link_text(
+                            format!("artist-{id}"),
+                            track.subtitle.clone(),
+                            track.user_id.map(Page::User),
+                            13.,
+                            18.,
+                            theme::fg_2(),
+                            false,
+                            root,
+                            cx,
+                        ))
+                        .when_some(reposter, |el, (user, name)| {
+                            el.child(
+                                svg()
+                                    .path("icons/repeat.svg")
+                                    .flex_none()
+                                    .size(px(13.))
+                                    .text_color(theme::fg_2()),
+                            )
+                            .child(link_text(
+                                format!("reposter-{id}"),
+                                name,
+                                Some(Page::User(user)),
+                                13.,
+                                18.,
+                                theme::fg_2(),
+                                false,
+                                root,
+                                cx,
+                            ))
+                        }),
+                )
                 .child(link_text(
                     format!("title-{id}"),
                     track.title.clone(),
@@ -826,7 +862,7 @@ fn paint_wave(
     let rest = if og {
         theme::pick(gpui::rgb(0xcccccc), gpui::rgb(0x999999))
     } else {
-        theme::fg_3()
+        theme::dim_3()
     };
     let left = bounds.origin.x;
     let base = bounds.origin.y + px(upper);
@@ -959,7 +995,7 @@ pub fn comment_field(
                                 .text_color(if ready {
                                     theme::mix(theme::fg_2(), theme::fg(), root.fades.value(&send))
                                 } else {
-                                    theme::fg_3()
+                                    theme::dim_3()
                                 }),
                         ),
                 )

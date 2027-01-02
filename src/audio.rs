@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::widget::Widget;
 
-use rodio::{ChannelCount, DeviceSinkBuilder, Player, SampleRate, Source};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
@@ -25,6 +25,7 @@ const TICK: Duration = Duration::from_millis(10);
 const PLAY_TICK: Duration = Duration::from_millis(50);
 const PAUSE_TICK: Duration = Duration::from_millis(250);
 const WEB_IDLE: Duration = Duration::from_secs(60);
+const RELEASE_AFTER: Duration = Duration::from_secs(30);
 pub const MAX_GAIN: f32 = 6.25;
 const KNEE: f32 = 0.9;
 const CEILING: f32 = 0.95;
@@ -577,8 +578,23 @@ struct Playback {
     attached: bool,
 }
 
+fn open_output() -> Option<MixerDeviceSink> {
+    DeviceSinkBuilder::open_default_sink()
+        .map_err(|e| log!("cannot open the audio output: {e:?}"))
+        .ok()
+        .map(|mut device| {
+            // Closing it after a quiet spell is routine, not worth rodio's warning.
+            device.log_on_drop(false);
+            device
+        })
+}
+
 fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
-    let mut device = DeviceSinkBuilder::open_default_sink().ok();
+    // Open only while there is something to hear: an open output keeps Windows from sleeping.
+    let mut device: Option<MixerDeviceSink> = None;
+    // The last try to open it failed.
+    let mut unavailable = false;
+    let mut quiet_since: Option<Instant> = None;
     // One per song, made once its sample rate is known (see below).
     let mut player: Option<Player> = None;
     let mut volume = 1.;
@@ -592,12 +608,22 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
             _ if settled => None,
             None => None,
             Some(playback)
-                if !playback.attached && !playback.queue.failed.load(Ordering::SeqCst) =>
+                if !paused
+                    && !playback.attached
+                    && !playback.queue.failed.load(Ordering::SeqCst) =>
             {
                 Some(TICK)
             }
             Some(_) if paused => Some(PAUSE_TICK),
             Some(_) => Some(PLAY_TICK),
+        };
+        // A quiet output that is still open has to be let go on time.
+        let wait = match quiet_since {
+            Some(since) if device.is_some() => {
+                let left = RELEASE_AFTER.saturating_sub(since.elapsed());
+                Some(wait.map_or(left, |wait| wait.min(left)))
+            }
+            _ => wait,
         };
         let received = match wait {
             Some(wait) => commands.recv_timeout(wait),
@@ -609,10 +635,10 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 let load = match command {
                     Command::Load(hls, position, head) => {
                         paused = false;
+                        // Opened now, while the first segment downloads.
                         if device.is_none() {
-                            device = DeviceSinkBuilder::open_default_sink()
-                                .map_err(|e| log!("cannot open the audio output: {e:?}"))
-                                .ok();
+                            device = open_output();
+                            unavailable = device.is_none();
                         }
                         Some((hls, position, head))
                     }
@@ -661,47 +687,52 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let (Some(playback), Some(device)) = (current.as_mut(), &device)
+        if let Some(playback) = current.as_mut()
+            && !paused
             && !playback.attached
             && let Some(&(rate, channels)) = playback.queue.format.get()
             && let (Some(rate), Some(channels)) = (NonZero::new(rate), NonZero::new(channels))
         {
-            // rodio reads a player's sample rate and channel count once, when its first sound
-            // starts, and keeps them. A reused player plays a 48 kHz song that follows a
-            // 44.1 kHz one slow and low, so each song gets its own, and it joins the mixer
-            // only after the song is on it, so the first samples are read right too.
-            let (fresh, output) = Player::new();
-            fresh.set_volume(volume);
-            if paused {
-                fresh.pause();
+            // Resuming after the output was let go.
+            if device.is_none() && !unavailable {
+                device = open_output();
+                unavailable = device.is_none();
             }
-            fresh.append(QueueSource {
-                queue: playback.queue.clone(),
-                chunk: Vec::new(),
-                cursor: 0,
-                channels,
-                rate,
-                gain: 1.,
-                ceiling: CEILING,
-                shelf: Shelf::new(rate.get(), channels.get() as usize),
-                eq: crate::eq::Equalizer::new(rate.get(), channels.get() as usize),
-                leveler: Leveler::new(rate.get(), channels.get() as usize),
-                tempo: crate::tempo::Tempo::new(rate.get(), channels.get() as usize),
-                warm: false,
-                finishing: false,
-                raw: Vec::new(),
-                silence: 0,
-            });
-            device.mixer().add(output);
-            player = Some(fresh);
-            playback.attached = true;
-            log!("decoding works: {rate} Hz, {channels} channels");
+            if let Some(device) = &device {
+                // rodio reads a player's sample rate and channel count once, when its first sound
+                // starts, and keeps them. A reused player plays a 48 kHz song that follows a
+                // 44.1 kHz one slow and low, so each song gets its own, and it joins the mixer
+                // only after the song is on it, so the first samples are read right too.
+                let (fresh, output) = Player::new();
+                fresh.set_volume(volume);
+                fresh.append(QueueSource {
+                    queue: playback.queue.clone(),
+                    chunk: Vec::new(),
+                    cursor: 0,
+                    channels,
+                    rate,
+                    gain: 1.,
+                    ceiling: CEILING,
+                    shelf: Shelf::new(rate.get(), channels.get() as usize),
+                    eq: crate::eq::Equalizer::new(rate.get(), channels.get() as usize),
+                    leveler: Leveler::new(rate.get(), channels.get() as usize),
+                    tempo: crate::tempo::Tempo::new(rate.get(), channels.get() as usize),
+                    warm: false,
+                    finishing: false,
+                    raw: Vec::new(),
+                    silence: 0,
+                });
+                device.mixer().add(output);
+                player = Some(fresh);
+                playback.attached = true;
+                log!("decoding works: {rate} Hz, {channels} channels");
+            }
         }
         let next = match &current {
             None => Status::default(),
             Some(playback) => {
                 let queue = &playback.queue;
-                let failed = queue.failed.load(Ordering::SeqCst) || device.is_none();
+                let failed = queue.failed.load(Ordering::SeqCst) || unavailable;
                 let done = queue.done.load(Ordering::SeqCst);
                 let empty = queue.empty();
                 let played_ms = queue
@@ -712,8 +743,14 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                             / (u64::from(rate) * u64::from(channels.max(1))).max(1)
                     })
                     .unwrap_or(0);
-                let ended =
-                    !failed && done && empty && player.as_ref().is_none_or(|player| player.empty());
+                // A paused song whose output was let go keeps its place, even when the last
+                // of its audio had already left the queue.
+                let held = paused && !playback.attached && played_ms > 0;
+                let ended = !failed
+                    && !held
+                    && done
+                    && empty
+                    && player.as_ref().is_none_or(|player| player.empty());
                 Status {
                     loaded: true,
                     playing: !paused && !failed && !ended,
@@ -726,6 +763,22 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
             }
         };
         settled = next.ended || next.failed;
+        if paused || settled || current.is_none() {
+            let since = *quiet_since.get_or_insert_with(Instant::now);
+            if device.is_some() && since.elapsed() >= RELEASE_AFTER {
+                player = None;
+                device = None;
+                // A paused song gets a new player on the same buffered audio when it resumes.
+                if paused
+                    && !settled
+                    && let Some(playback) = &mut current
+                {
+                    playback.attached = false;
+                }
+            }
+        } else {
+            quiet_since = None;
+        }
         if let Ok(mut shared) = status.lock() {
             *shared = next;
         }

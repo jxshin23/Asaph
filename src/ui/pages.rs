@@ -67,6 +67,11 @@ fn loading() -> impl IntoElement {
 }
 
 fn paragraph(text: &str) -> impl IntoElement {
+    paragraph_with(text, None)
+}
+
+/// A description. With `opener`, clicking an `@mention` opens that profile.
+fn paragraph_with(text: &str, opener: Option<gpui::WeakEntity<Root>>) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -78,12 +83,35 @@ fn paragraph(text: &str) -> impl IntoElement {
             text.lines()
                 .filter(|line| !line.trim().is_empty())
                 .take(40)
-                .map(|line| div().child(tagged(line))),
+                .enumerate()
+                .map(move |(index, line)| {
+                    let (styled, mentions) = tagged(line);
+                    let Some(opener) = opener.clone() else {
+                        return div().child(styled);
+                    };
+                    let urls: Vec<String> = mentions
+                        .iter()
+                        .map(|range| {
+                            format!("https://soundcloud.com/{}", &line[range.start + 1..range.end])
+                        })
+                        .collect();
+                    div().child(
+                        gpui::InteractiveText::new(("bio-line", index), styled).on_click(
+                            mentions,
+                            move |clicked, _, cx| {
+                                if let Some(url) = urls.get(clicked).cloned() {
+                                    opener.update(cx, |this, cx| this.open_link(url, cx)).ok();
+                                }
+                            },
+                        ),
+                    )
+                }),
         )
 }
 
 /// One line of a description with its `#tags` and `@mentions` in SoundCloud orange.
-fn tagged(line: &str) -> gpui::StyledText {
+/// Also returns where the mentions are, so they can be made clickable.
+fn tagged(line: &str) -> (gpui::StyledText, Vec<std::ops::Range<usize>>) {
     let mut marks = Vec::new();
     let mut before: Option<char> = None;
     let mut chars = line.char_indices().peekable();
@@ -112,7 +140,13 @@ fn tagged(line: &str) -> gpui::StyledText {
             ));
         }
     }
-    gpui::StyledText::new(SharedString::from(line.to_owned())).with_highlights(marks)
+    let mentions = marks
+        .iter()
+        .map(|(range, _)| range.clone())
+        .filter(|range| line[range.start..].starts_with('@'))
+        .collect();
+    let styled = gpui::StyledText::new(SharedString::from(line.to_owned())).with_highlights(marks);
+    (styled, mentions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1104,14 +1138,14 @@ fn fans_card(
                                 .rounded_full()
                                 .border_1()
                                 .border_color(theme::fg_3())
+                                // Drawn, not typed: a font's "i" does not sit in the exact middle.
                                 .flex()
+                                .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(9.))
-                                .line_height(px(10.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme::fg_3())
-                                .child("i"),
+                                .gap(px(1.))
+                                .child(div().size(px(2.)).rounded_full().bg(theme::fg_3()))
+                                .child(div().w(px(2.)).h(px(5.)).bg(theme::fg_3())),
                         )
                         .when(shown > 0.01, |el| {
                             el.child(
@@ -1791,13 +1825,7 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 )),
         )
         .when(root.library.user_id != Some(profile.id), |el| {
-            el.child(div().flex().pt(px(4.)).child(side::follow_button(
-                "profile-follow".into(),
-                profile.id,
-                "Follow",
-                root,
-                cx,
-            )))
+            el.child(super::profile::social(profile, root, cx))
         })
         .when(!links.is_empty(), |el| {
             el.child(
@@ -1876,7 +1904,7 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(paragraph(&profile.description))
+            .child(paragraph_with(&profile.description, Some(cx.weak_entity())))
             .child(main);
     }
     let id = profile.id;
@@ -2410,7 +2438,7 @@ fn pill(
             svg()
                 .path(icon)
                 .size(px(16.))
-                .text_color(if active { theme::fg() } else { theme::fg_2() })
+                .text_color(if active { theme::fg() } else { theme::dim_2() })
                 .into_any_element()
         })
         .child(label)
